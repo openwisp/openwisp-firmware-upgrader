@@ -41,13 +41,14 @@ def run_full_suite():
         check=True,
     )
     print("Starting selenium browser + channels live server tests", flush=True)
+    channels_command = suite + ["--tag=channels", "--no-input", "--failfast"]
     for attempt in range(1, 4):
         print(f"Attempt {attempt}/3", flush=True)
-        result = subprocess.run(
-            suite + ["--tag=channels", "--no-input", "--failfast"], env=default_env
-        )
+        result = subprocess.run(channels_command, env=default_env)
         if not result.returncode:
             break
+    else:
+        raise subprocess.CalledProcessError(result.returncode, channels_command)
     print("Starting tests for extensibility", flush=True)
     result = subprocess.run(
         command + ["--parallel", "--exclude-tag=selenium_tests"], env=sample_env
@@ -74,7 +75,10 @@ def run_focused_tests(arguments):
     )
     try:
         labels = prepare_focused_django_tests(
-            arguments, pattern, sample_modules, ("--failfast", "--noinput")
+            arguments,
+            pattern,
+            sample_modules,
+            ("--failfast", "--noinput", "--exclude-tag=selenium_tests"),
         )
         os.environ["TESTING"] = "1"
         os.environ["DJANGO_SETTINGS_MODULE"] = "openwisp2.settings"
@@ -110,6 +114,13 @@ if __name__ == "__main__":
         try:
             run_full_suite()
         except subprocess.CalledProcessError as error:
+            if error.returncode < 0:
+                print(
+                    f"{error.cmd!r} failed with signal {-error.returncode}",
+                    file=sys.stderr,
+                )
+                sys.exit(128 - error.returncode)
+            print(error, file=sys.stderr)
             sys.exit(error.returncode)
         sys.exit(0)
     if sys.argv[1] != "--suite":
