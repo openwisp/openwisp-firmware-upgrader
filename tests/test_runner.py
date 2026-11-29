@@ -79,10 +79,13 @@ class TestFullSuite(unittest.TestCase):
         self.assertIn("signal", stderr.getvalue().lower())
         self.assertIn("./runtests", stderr.getvalue())
 
+    @patch.dict(os.environ)
     def test_focused_test_accepts_standard_channel_backend_flag(self):
         label = "openwisp_firmware_upgrader.tests.test_utils.TestUtils.test_reinterpret_in_timezone"
         arguments = ["runtests", label, "--exclude-tag=selenium_tests"]
-        with patch.object(sys, "argv", arguments):
+        with patch.object(sys, "path", sys.path.copy()), patch.object(
+            sys, "argv", arguments
+        ):
             with patch("django.setup"), patch(
                 "openwisp_utils.test.runner.validate_test_labels"
             ), patch("django.core.management.execute_from_command_line") as django:
