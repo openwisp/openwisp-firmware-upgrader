@@ -141,7 +141,7 @@ SAMPLE_APP tests:
 
 .. code-block:: shell
 
-    SAMPLE_APP=1 ./runtests.py --keepdb --failfast
+    SAMPLE_APP=1 ./runtests --suite --keepdb --failfast
 
 To run a focused Django test, pass its dotted module, class, or method
 path to ``./runtests``. Run sample app tests separately because they use
