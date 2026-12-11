@@ -962,6 +962,58 @@ class TestAdmin(BaseTestAdmin, TestCase):
                 self.assertEqual(device_fw.image, image2a)
                 self.assertEqual(UpgradeOperation.objects.count(), 1)
 
+    @mock.patch(_mock_upgrade, return_value=True)
+    def test_device_firmware_inline_create_requires_upgrade_add_permission(self, *args):
+        with mock.patch(self._mock_connect, return_value=True):
+            env = self._create_upgrade_env(device_firmware=False)
+            device = env["d1"]
+            device_conn = device.deviceconnection_set.first()
+            image1a = env["image1a"]
+            operator = self._create_operator(organizations=[device.organization])
+            operator.user_permissions.add(
+                *Permission.objects.filter(
+                    content_type__app_label=Device._meta.app_label,
+                    codename__in=(
+                        f"view_{Device._meta.model_name}",
+                        f"change_{Device._meta.model_name}",
+                    ),
+                ),
+                *Permission.objects.filter(
+                    content_type__app_label=DeviceFirmware._meta.app_label,
+                    codename__in=(
+                        f"view_{DeviceFirmware._meta.model_name}",
+                        f"add_{DeviceFirmware._meta.model_name}",
+                        f"change_{DeviceFirmware._meta.model_name}",
+                    ),
+                ),
+            )
+            change_url = reverse(
+                f"admin:{self.config_app_label}_device_change", args=[device.id]
+            )
+            device_params = self._get_device_params(device, device_conn, image1a)
+            self.client.force_login(operator)
+
+            with self.subTest(
+                "Forged inline row without add_upgradeoperation is ignored"
+            ):
+                response = self.client.post(change_url, data=device_params, follow=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(DeviceFirmware.objects.count(), 0)
+                self.assertEqual(UpgradeOperation.objects.count(), 0)
+
+            operator.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label=UpgradeOperation._meta.app_label,
+                    codename=f"add_{UpgradeOperation._meta.model_name}",
+                )
+            )
+
+            with self.subTest("Inline creation succeeds with add_upgradeoperation"):
+                response = self.client.post(change_url, data=device_params, follow=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(DeviceFirmware.objects.count(), 1)
+                self.assertEqual(UpgradeOperation.objects.count(), 1)
+
     def test_device_firmware_inline(self):
         device_fw = self._create_device_firmware()
         device = device_fw.device

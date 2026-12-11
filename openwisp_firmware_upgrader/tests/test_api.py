@@ -2266,6 +2266,62 @@ class TestDeviceFirmwareImageViews(TestAPIUpgraderMixin, TestCase):
             self.assertEqual(DeviceFirmware.objects.count(), 1)
             self.assertEqual(UpgradeOperation.objects.count(), 1)
 
+        other_org = self._create_org(name="Unmanaged", slug="unmanaged")
+        other_category = self._create_category(
+            name="Other Category", organization=other_org
+        )
+        other_build1 = self._create_build(category=other_category, version="0.1")
+        other_build2 = self._create_build(category=other_category, version="0.2")
+        other_image1 = self._create_firmware_image(
+            build=other_build1, type=self.TPLINK_4300_IMAGE
+        )
+        other_image2 = self._create_firmware_image(
+            build=other_build2, type=self.TPLINK_4300_IMAGE
+        )
+        other_device = self._create_device(
+            name="other-device",
+            organization=other_org,
+            mac_address="00:99:88:77:66:55",
+            model=other_image1.boards[0],
+        )
+        self._create_config(device=other_device)
+        other_url = reverse(
+            "upgrader:api_devicefirmware_detail", args=[other_device.pk]
+        )
+
+        with self.subTest("Cross-organization PUT-as-create returns 404"):
+            r = self.client.put(
+                other_url,
+                data={"image": other_image1.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+            self.assertEqual(DeviceFirmware.objects.count(), 1)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
+        other_fw = self._create_device_firmware(
+            device=other_device,
+            image=other_image1,
+            upgrade=False,
+        )
+
+        with self.subTest("Cross-organization PUT and PATCH return 404"):
+            r = self.client.put(
+                other_url,
+                data={"image": other_image2.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+            r = self.client.patch(
+                other_url,
+                data={"image": other_image2.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+            other_fw.refresh_from_db()
+            self.assertEqual(other_fw.image, other_image1)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
         self.operator.user_permissions.clear()
         self.operator.user_permissions.add(
             Permission.objects.get(
