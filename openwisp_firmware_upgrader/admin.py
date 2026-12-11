@@ -1144,6 +1144,20 @@ class DeviceFirmwareInline(
     def _get_conditional_queryset(self, request, obj, select_related=False):
         return bool(obj)
 
+    def _has_upgrade_operation_permission(self, request):
+        opts = UpgradeOperation._meta
+        return request.user.has_perm(f"{opts.app_label}.add_{opts.model_name}")
+
+    def has_add_permission(self, request, obj=None):
+        return super().has_add_permission(
+            request, obj
+        ) and self._has_upgrade_operation_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(
+            request, obj
+        ) and self._has_upgrade_operation_permission(request)
+
     def get_formset(self, request, obj=None, **kwargs):
         formset = super().get_formset(request, obj=obj, **kwargs)
         if app_settings.FIRMWARE_UPGRADER_API:

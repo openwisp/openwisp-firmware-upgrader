@@ -2170,6 +2170,187 @@ class TestDeviceFirmwareImageViews(TestAPIUpgraderMixin, TestCase):
             str(serializer.errors),
         )
 
+    def test_device_firmware_detail_requires_upgrade_add_permission(self):
+        env = self._create_upgrade_env(device_firmware=False)
+        device = env["d1"]
+        image1a = env["image1a"]
+        image2a = env["image2a"]
+        url = reverse("upgrader:api_devicefirmware_detail", args=[device.pk])
+
+        self.operator.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label=DeviceFirmware._meta.app_label,
+                codename__in=(
+                    f"view_{DeviceFirmware._meta.model_name}",
+                    f"add_{DeviceFirmware._meta.model_name}",
+                    f"change_{DeviceFirmware._meta.model_name}",
+                    f"delete_{DeviceFirmware._meta.model_name}",
+                ),
+            )
+        )
+        self._login(username=self.operator.username)
+
+        with self.subTest("DeviceFirmware perms alone cannot PUT-as-create upgrade"):
+            r = self.client.put(
+                url,
+                data={"image": image1a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(DeviceFirmware.objects.count(), 0)
+            self.assertEqual(UpgradeOperation.objects.count(), 0)
+
+        device_fw = self._create_device_firmware(
+            device=device,
+            image=image1a,
+            device_connection=False,
+            upgrade=False,
+        )
+
+        with self.subTest("DeviceFirmware perms alone allow GET but not PUT/PATCH"):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, status.HTTP_200_OK)
+
+            r = self.client.put(
+                url,
+                data={"image": image2a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+            r = self.client.patch(
+                url,
+                data={"image": image2a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+            device_fw.refresh_from_db()
+            self.assertEqual(device_fw.image, image1a)
+            self.assertEqual(UpgradeOperation.objects.count(), 0)
+
+        self.operator.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label=UpgradeOperation._meta.app_label,
+                codename=f"add_{UpgradeOperation._meta.model_name}",
+            )
+        )
+
+        with self.subTest("Adding add_upgradeoperation authorizes PUT and PATCH"):
+            r = self.client.patch(
+                url,
+                data={"image": image2a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_200_OK)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
+            r = self.client.put(
+                url,
+                data={"image": image1a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_200_OK)
+            self.assertEqual(UpgradeOperation.objects.count(), 2)
+
+        with self.subTest("Adding add_upgradeoperation authorizes PUT-as-create"):
+            UpgradeOperation.objects.all().delete()
+            r = self.client.delete(url)
+            self.assertEqual(r.status_code, status.HTTP_204_NO_CONTENT)
+            r = self.client.put(
+                url,
+                data={"image": image1a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(DeviceFirmware.objects.count(), 1)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
+        other_org = self._create_org(name="Unmanaged", slug="unmanaged")
+        other_category = self._create_category(
+            name="Other Category", organization=other_org
+        )
+        other_build1 = self._create_build(category=other_category, version="0.1")
+        other_build2 = self._create_build(category=other_category, version="0.2")
+        other_image1 = self._create_firmware_image(
+            build=other_build1, type=self.TPLINK_4300_IMAGE
+        )
+        other_image2 = self._create_firmware_image(
+            build=other_build2, type=self.TPLINK_4300_IMAGE
+        )
+        other_device = self._create_device(
+            name="other-device",
+            organization=other_org,
+            mac_address="00:99:88:77:66:55",
+            model=other_image1.boards[0],
+        )
+        self._create_config(device=other_device)
+        other_url = reverse(
+            "upgrader:api_devicefirmware_detail", args=[other_device.pk]
+        )
+
+        with self.subTest("Cross-organization PUT-as-create returns 404"):
+            r = self.client.put(
+                other_url,
+                data={"image": other_image1.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+            self.assertEqual(DeviceFirmware.objects.count(), 1)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
+        other_fw = self._create_device_firmware(
+            device=other_device,
+            image=other_image1,
+            upgrade=False,
+        )
+
+        with self.subTest("Cross-organization PUT and PATCH return 404"):
+            r = self.client.put(
+                other_url,
+                data={"image": other_image2.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+            r = self.client.patch(
+                other_url,
+                data={"image": other_image2.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+            other_fw.refresh_from_db()
+            self.assertEqual(other_fw.image, other_image1)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
+        self.operator.user_permissions.clear()
+        self.operator.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label=DeviceFirmware._meta.app_label,
+                codename=f"view_{DeviceFirmware._meta.model_name}",
+            ),
+            Permission.objects.get(
+                content_type__app_label=UpgradeOperation._meta.app_label,
+                codename=f"add_{UpgradeOperation._meta.model_name}",
+            ),
+        )
+
+        with self.subTest("add_upgradeoperation alone does not allow PUT or PATCH"):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, status.HTTP_200_OK)
+            r = self.client.put(
+                url,
+                data={"image": image2a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+            r = self.client.patch(
+                url,
+                data={"image": image2a.pk},
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
 
 class TestDeviceUpgradeOperationViews(TestAPIUpgraderMixin, TestCase):
     def _serialize_device_upgrade_operation(self, device_uo):

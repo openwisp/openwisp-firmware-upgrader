@@ -115,6 +115,14 @@ firmware image is selected we just have to hit save, then a new tab
 to observe in real time what's going on during the upgrade without
 requiring page reloads.
 
+.. note::
+
+    Launching a single-device firmware upgrade requires permission to add
+    upgrade operations (``add_upgradeoperation``), in addition to the
+    ``DeviceFirmware`` add or change permission. If the "Firmware" section
+    appears read-only, ask your administrator to grant these permissions
+    to your role.
+
 5. Canceling a Firmware Upgrade
 -------------------------------
 
