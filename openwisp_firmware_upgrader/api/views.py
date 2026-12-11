@@ -357,6 +357,16 @@ class DeviceUpgradeOperationListView(DeviceUpgradeOperationMixin, generics.ListA
         return qs.filter(device__pk=self.kwargs["pk"])
 
 
+class SingleUpgradePermission(DjangoModelPermissions):
+    def get_required_permissions(self, method, model_cls):
+        """Require upgrade creation permission when modifying device firmware."""
+        perms = super().get_required_permissions(method, model_cls)
+        if method in ("POST", "PUT", "PATCH"):
+            opts = UpgradeOperation._meta
+            return [*perms, f"{opts.app_label}.add_{opts.model_name}"]
+        return perms
+
+
 class DeviceFirmwareDetailView(
     RelatedDeviceAPIMixin, generics.RetrieveUpdateDestroyAPIView
 ):
@@ -365,6 +375,7 @@ class DeviceFirmwareDetailView(
     lookup_field = "device"
     lookup_url_kwarg = "pk"
     organization_field = "device__organization"
+    permission_classes = (IsOrganizationManager, SingleUpgradePermission)
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

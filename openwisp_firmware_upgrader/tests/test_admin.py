@@ -881,6 +881,87 @@ class TestAdmin(BaseTestAdmin, TestCase):
             DeviceFirmwareInline, deviceadmin.get_inlines(request, obj=device)
         )
 
+    @mock.patch(_mock_upgrade, return_value=True)
+    def test_device_firmware_inline_requires_upgrade_add_permission(self, *args):
+        with mock.patch(self._mock_connect, return_value=True):
+            env = self._create_upgrade_env(device_firmware=False)
+            device = env["d1"]
+            device_conn = device.deviceconnection_set.first()
+            image1a = env["image1a"]
+            image2a = env["image2a"]
+            device_fw = self._create_device_firmware(
+                device=device,
+                image=image1a,
+                device_connection=False,
+                upgrade=False,
+            )
+            operator = self._create_operator(organizations=[device.organization])
+            operator.user_permissions.add(
+                *Permission.objects.filter(
+                    content_type__app_label=Device._meta.app_label,
+                    codename__in=(
+                        f"view_{Device._meta.model_name}",
+                        f"change_{Device._meta.model_name}",
+                    ),
+                ),
+                *Permission.objects.filter(
+                    content_type__app_label=DeviceFirmware._meta.app_label,
+                    codename__in=(
+                        f"view_{DeviceFirmware._meta.model_name}",
+                        f"add_{DeviceFirmware._meta.model_name}",
+                        f"change_{DeviceFirmware._meta.model_name}",
+                    ),
+                ),
+            )
+            request = self.make_device_admin_request(device.pk)
+            request.user = operator
+            inline = DeviceFirmwareInline(Device, admin.site)
+            change_url = reverse(
+                f"admin:{self.config_app_label}_device_change", args=[device.id]
+            )
+            self.client.force_login(operator)
+
+            with self.subTest("DeviceFirmware perms alone leave inline read-only"):
+                self.assertFalse(inline.has_add_permission(request, obj=device))
+                self.assertFalse(inline.has_change_permission(request, obj=device))
+                self.assertTrue(inline.has_view_permission(request, obj=device))
+                response = self.client.get(change_url)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(
+                    response, '<select name="devicefirmware-0-image"'
+                )
+                device_params = self._get_device_params(
+                    device, device_conn, image2a, device_fw=device_fw
+                )
+                response = self.client.post(change_url, data=device_params, follow=True)
+                self.assertEqual(response.status_code, 200)
+                device_fw.refresh_from_db()
+                self.assertEqual(device_fw.image, image1a)
+                self.assertEqual(UpgradeOperation.objects.count(), 0)
+
+            operator.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label=UpgradeOperation._meta.app_label,
+                    codename=f"add_{UpgradeOperation._meta.model_name}",
+                )
+            )
+            request.user = User.objects.get(pk=operator.pk)
+
+            with self.subTest("Adding add_upgradeoperation enables inline upgrades"):
+                self.assertTrue(inline.has_add_permission(request, obj=device))
+                self.assertTrue(inline.has_change_permission(request, obj=device))
+                response = self.client.get(change_url)
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, '<select name="devicefirmware-0-image"')
+                device_params = self._get_device_params(
+                    device, device_conn, image2a, device_fw=device_fw
+                )
+                response = self.client.post(change_url, data=device_params, follow=True)
+                self.assertEqual(response.status_code, 200)
+                device_fw.refresh_from_db()
+                self.assertEqual(device_fw.image, image2a)
+                self.assertEqual(UpgradeOperation.objects.count(), 1)
+
     def test_device_firmware_inline(self):
         device_fw = self._create_device_firmware()
         device = device_fw.device
