@@ -216,6 +216,22 @@ class AbstractBuild(TimeStampedEditableModel):
             dry_run_result["device_firmwares"].exists()
             or (firmwareless and dry_run_result["devices"].exists())
         ):
+            # dry_run() drops devices without usable credentials: say so
+            # instead of blaming the filters when that is the only reason.
+            if self._find_related_device_firmwares(
+                group=group, location=location
+            ).exists() or (
+                firmwareless
+                and self._find_firmwareless_devices(
+                    group=group, location=location
+                ).exists()
+            ):
+                raise ValidationError(
+                    _(
+                        "The matching devices have no enabled credentials "
+                        "with a supported update strategy."
+                    )
+                )
             raise ValidationError(
                 _(
                     "No devices found matching the specified filters. "
@@ -1065,12 +1081,13 @@ class AbstractBatchUpgradeOperation(
 
     @staticmethod
     def dry_run(build, group=None, location=None):
+        device_ids = get_upgrade_connections().values("device_id")
         related_device_fw = build._find_related_device_firmwares(
             select_devices=True, group=group, location=location
-        )
+        ).filter(device_id__in=device_ids)
         firmwareless_devices = build._find_firmwareless_devices(
             group=group, location=location
-        )
+        ).filter(pk__in=device_ids)
         return {
             "device_firmwares": related_device_fw,
             "devices": firmwareless_devices,
@@ -1626,9 +1643,16 @@ class AbstractBatchUpgradeOperation(
             return str(build_org_id) in managed_org_ids
         # Shared builds can target several organizations. Recheck the actual
         # targets because the user's access may change while the batch is queued.
-        targets = self.dry_run(
-            build=self.build, group=self.group, location=self.location
-        )
+        # Check every candidate, not only dry_run()'s connected ones: a device
+        # may gain credentials between this check and the upgrade.
+        targets = {
+            "device_firmwares": self.build._find_related_device_firmwares(
+                group=self.group, location=self.location
+            ),
+            "devices": self.build._find_firmwareless_devices(
+                group=self.group, location=self.location
+            ),
+        }
         # Reject the whole batch if any device with recorded firmware belongs
         # to an organization the user no longer manages.
         unmanaged_firmwares = targets["device_firmwares"].exclude(

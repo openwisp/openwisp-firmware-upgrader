@@ -1619,6 +1619,22 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
             self.assertEqual(list(result["device_firmwares"]), [])
             self.assertEqual(list(result["devices"]), [])
 
+    def test_dry_run_excludes_credentialless(self):
+        env = self._create_upgrade_env()
+        env["d1"].deviceconnection_set.all().delete()
+        result = BatchUpgradeOperation.dry_run(build=env["build2"])
+        self.assertEqual(
+            list(result["device_firmwares"].values_list("device_id", flat=True)),
+            [env["d2"].pk],
+        )
+        DeviceFirmware.objects.all().delete()
+        result = BatchUpgradeOperation.dry_run(build=env["build2"])
+        self.assertEqual(list(result["devices"]), [env["d2"]])
+        env["d2"].deviceconnection_set.all().delete()
+        with self.assertRaisesMessage(ValidationError, "no enabled credentials"):
+            env["build2"].batch_upgrade(firmwareless=True)
+        self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+
     @mock.patch(_mock_updrade, return_value=True)
     def test_upgrade_related_devices(self, *args):
         with mock.patch(self._mock_connect, return_value=True):
@@ -1716,15 +1732,14 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
             batch = BatchUpgradeOperation.objects.get(pk=batch.pk)
             self.assertIsNone(batch.upgrader_schema)
         with self.subTest("upgrade options without upgradable connections"):
-            # firmwareless devices must exist, otherwise the "no devices" error hides this path
-            DeviceFirmware.objects.all().delete()
+            batch = BatchUpgradeOperation(
+                build=env["build2"], upgrade_options={"c": True}
+            )
             with self.assertRaisesMessage(
                 ValidationError,
                 "No related connection or credentials found for this device.",
             ):
-                env["build2"].batch_upgrade(
-                    firmwareless=True, upgrade_options={"c": True}
-                )
+                batch.validate_upgrade_options()
 
     @mock.patch(_mock_updrade, return_value=True)
     def test_upgrade_skips_disabled_connections(self, *args):

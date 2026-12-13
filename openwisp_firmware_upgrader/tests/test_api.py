@@ -440,6 +440,10 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
             mac_address="00:11:22:33:44:58",
         )
         self._create_config(device=active_firmwareless_device)
+        self._create_device_connection(
+            device=active_firmwareless_device,
+            credentials=DeviceConnection.objects.first().credentials,
+        )
         url = reverse("upgrader:api_build_batch_upgrade", args=[env["build2"].pk])
         r = self.client.get(url)
         self.assertEqual(r.status_code, 200)
@@ -753,6 +757,16 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
 
             # No batch should be created
             self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+
+        with self.subTest("Test POST when matching devices lack credentials"):
+            DeviceConnection.objects.filter(device__in=[env["d1"], env["d2"]]).update(
+                enabled=False
+            )
+            r = self.client.post(url, {"upgrade_all": "true"})
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("no enabled credentials", str(r.data["error"]))
+            self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+            DeviceConnection.objects.update(enabled=True)
 
         with self.subTest("Test GET dry run with filters matching no devices"):
             r = self.client.get(url, {"location": location.pk, "group": group.pk})

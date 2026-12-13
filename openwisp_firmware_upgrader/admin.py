@@ -401,10 +401,18 @@ class BuildAdmin(BaseAdmin):
         )
         related_device_fw = result["device_firmwares"]
         firmwareless_devices = result["devices"]
+        filters = {
+            "group": dry_run_kwargs.get("group"),
+            "location": dry_run_kwargs.get("location"),
+        }
         credentialless = list(
             Device.objects.filter(
-                Q(pk__in=related_device_fw.values("device_id"))
-                | Q(pk__in=firmwareless_devices.values("pk"))
+                Q(
+                    pk__in=build._find_related_device_firmwares(**filters).values(
+                        "device_id"
+                    )
+                )
+                | Q(pk__in=build._find_firmwareless_devices(**filters).values("pk"))
             )
             .exclude(pk__in=get_upgrade_connections().values("device_id"))
             .only("pk", "name")

@@ -172,7 +172,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_related(self):
         self._login()
         env = self._create_upgrade_env()
-        with self.assertNumQueries(16):
+        with self.assertNumQueries(17):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -186,7 +186,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_firmwareless(self):
         self._login()
         env = self._create_upgrade_env(device_firmware=False)
-        with self.assertNumQueries(15):
+        with self.assertNumQueries(16):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -247,7 +247,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
         ]
         self.assertEqual(len(devices), MAX_CREDENTIALLESS_DEVICES)
         with self.subTest("exactly the maximum"):
-            with self.assertNumQueries(15):
+            with self.assertNumQueries(14):
                 r = self._post_confirmation(image.build)
             self.assertEqual(r.status_code, 200)
             self.assertEqual(
@@ -278,9 +278,9 @@ class TestAdmin(BaseTestAdmin, TestCase):
                     env["build2"], upgrade_options='{"c": true}', **{button: button}
                 )
                 self.assertEqual(r.status_code, 200)
-                self.assertContains(
-                    r, "No related connection or credentials found for this device."
-                )
+                self.assertContains(r, "none of the matching devices")
+                self.assertNotContains(r, "already updated")
+                self.assertContains(r, "no enabled credentials with a supported")
                 self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
 
     def test_view_device_administrator(self):
