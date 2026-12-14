@@ -261,7 +261,7 @@ class AbstractBuild(TimeStampedEditableModel):
         return batch
 
     def _find_related_device_firmwares(
-        self, select_devices=False, group=None, location=None
+        self, select_devices=False, group=None, location=None, user=None
     ):
         """
         Returns all the DeviceFirmware objects related to the firmware
@@ -283,9 +283,14 @@ class AbstractBuild(TimeStampedEditableModel):
             qs = qs.filter(device__group=group)
         if location:
             qs = qs.filter(device__devicelocation__location=location)
+        # shared builds target every organization: hide the unmanaged ones
+        if user and not user.is_superuser:
+            qs = qs.filter(device__organization__in=user.organizations_managed)
         return qs
 
-    def _find_firmwareless_devices(self, boards=None, group=None, location=None):
+    def _find_firmwareless_devices(
+        self, boards=None, group=None, location=None, user=None
+    ):
         """
         Returns devices which have no related DeviceFirmware
         but that are upgradable to one of the image of this build
@@ -305,6 +310,8 @@ class AbstractBuild(TimeStampedEditableModel):
             qs = qs.filter(group=group)
         if location:
             qs = qs.filter(devicelocation__location=location)
+        if user and not user.is_superuser:
+            qs = qs.filter(organization__in=user.organizations_managed)
         return qs.order_by("-created")
 
 
@@ -1080,13 +1087,13 @@ class AbstractBatchUpgradeOperation(
                 )
 
     @staticmethod
-    def dry_run(build, group=None, location=None):
+    def dry_run(build, group=None, location=None, user=None):
         device_ids = get_upgrade_connections().values("device_id")
         related_device_fw = build._find_related_device_firmwares(
-            select_devices=True, group=group, location=location
+            select_devices=True, group=group, location=location, user=user
         ).filter(device_id__in=device_ids)
         firmwareless_devices = build._find_firmwareless_devices(
-            group=group, location=location
+            group=group, location=location, user=user
         ).filter(pk__in=device_ids)
         return {
             "device_firmwares": related_device_fw,
@@ -1262,7 +1269,7 @@ class AbstractBatchUpgradeOperation(
 
     def _get_upgrader_class(self, related_device_fw=None, firmwareless_devices=None):
         if self.upgrade_operations:
-            candidates = [self.upgrade_operations.values("device_id")]
+            candidates = [(self.upgrade_operations, "device_id")]
         else:
             if related_device_fw is None:
                 related_device_fw = self.build._find_related_device_firmwares(
@@ -1274,13 +1281,18 @@ class AbstractBatchUpgradeOperation(
                 )
             # related devices take priority over firmwareless ones
             candidates = [
-                related_device_fw.values("device_id"),
-                firmwareless_devices.values("pk"),
+                (related_device_fw, "device_id"),
+                (firmwareless_devices, "pk"),
             ]
-        for device_ids in candidates:
-            device_conn = (
-                get_upgrade_connections().filter(device_id__in=device_ids).first()
+        connections = get_upgrade_connections()
+        for queryset, field in candidates:
+            eligible = queryset.filter(
+                **{f"{field}__in": connections.values("device_id")}
             )
+            # a subquery keeps the candidate order without an extra query
+            device_conn = connections.filter(
+                device_id__in=eligible.values(field)[:1]
+            ).first()
             if device_conn:
                 return get_upgrader_class_from_device_connection(device_conn)
 

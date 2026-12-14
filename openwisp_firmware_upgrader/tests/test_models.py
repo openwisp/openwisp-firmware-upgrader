@@ -1682,6 +1682,23 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
                 )
                 self.assertEqual(batch.upgrader_class.__name__, "OpenWrt")
 
+    def test_batch_schema_selection_preserves_device_order(self):
+        env = self._create_upgrade_env()
+        credentials = DeviceConnection.objects.first().credentials
+        DeviceConnection.objects.all().delete()
+        # the lowest connection pk belongs to the oldest device
+        self._create_device_connection(
+            pk=uuid.UUID(int=1),
+            device=env["d1"],
+            credentials=credentials,
+            update_strategy=conn_settings.DEFAULT_UPDATE_STRATEGIES[1][0],
+        )
+        self._create_device_connection(
+            pk=uuid.UUID(int=2), device=env["d2"], credentials=credentials
+        )
+        batch = BatchUpgradeOperation(build=env["build2"])
+        self.assertEqual(batch.upgrader_class.__name__, "OpenWrt")
+
     def test_batch_upgrader_class_credentialless(self):
         env = self._create_upgrade_env()
         credentials = DeviceConnection.objects.first().credentials

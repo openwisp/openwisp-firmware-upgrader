@@ -271,17 +271,31 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_credentialless_only_confirmation(self):
         self._login()
         env = self._create_upgrade_env()
-        DeviceConnection.objects.all().delete()
-        for button in ("upgrade_all", "upgrade_related"):
-            with self.subTest(button):
-                r = self._post_confirmation(
-                    env["build2"], upgrade_options='{"c": true}', **{button: button}
-                )
-                self.assertEqual(r.status_code, 200)
-                self.assertContains(r, "none of the matching devices")
-                self.assertNotContains(r, "already updated")
-                self.assertContains(r, "no enabled credentials with a supported")
-                self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+        for case, changes in (
+            ("disabled", {"enabled": False}),
+            ("unmapped", {"enabled": True, "update_strategy": "unmapped.Connector"}),
+            ("deleted", None),
+        ):
+            if changes:
+                DeviceConnection.objects.update(**changes)
+            else:
+                DeviceConnection.objects.all().delete()
+            for button in ("upgrade_all", "upgrade_related"):
+                with self.subTest(case=case, button=button):
+                    r = self._post_confirmation(
+                        env["build2"],
+                        upgrade_options='{"c": true}',
+                        **{button: button},
+                    )
+                    self.assertEqual(r.status_code, 200)
+                    self.assertContains(r, "none of the matching devices")
+                    self.assertNotContains(r, "already updated")
+                    self.assertContains(r, "no enabled credentials with a supported")
+                    for device in (env["d1"], env["d2"]):
+                        self.assertContains(r, self._device_url(device))
+                    self.assertNotContains(r, 'name="upgrade_all"')
+                    self.assertNotContains(r, 'name="upgrade_related"')
+                    self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
 
     def test_view_device_administrator(self):
         device_fw = self._create_device_firmware()

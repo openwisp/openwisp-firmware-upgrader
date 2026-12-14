@@ -452,6 +452,35 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
         self.assertNotIn(str(firmwareless_device.pk), r.data["devices"])
         self.assertIn(str(active_firmwareless_device.pk), r.data["devices"])
 
+    def test_shared_build_connection_privacy(self):
+        image = self._create_firmware_image(organization=None)
+        device = self._create_device_with_connection(
+            organization=self._create_org(name="Other"), model=image.boards[0]
+        )
+        # devices with and without recorded firmware are looked up separately
+        flashed = self._create_device(
+            name="flashed",
+            organization=device.organization,
+            mac_address="00:11:22:33:44:99",
+            model=image.boards[0],
+        )
+        self._create_config(device=flashed)
+        self._create_device_connection(
+            device=flashed,
+            credentials=device.deviceconnection_set.get().credentials,
+        )
+        self._create_device_firmware(
+            device=flashed, image=image, device_connection=False, installed=False
+        )
+        url = reverse("upgrader:api_build_batch_upgrade", args=[image.build.pk])
+
+        before = self.client.get(url)
+        self.assertEqual(before.status_code, 200)
+        self.assertEqual(before.data, {"device_firmwares": [], "devices": []})
+        for target in (device, flashed):
+            target.deviceconnection_set.update(enabled=False)
+        self.assertEqual(before.data, self.client.get(url).data)
+
     def test_api_shared_build_batch_upgrade(self):
         shared_image = self._create_firmware_image(organization=None)
         org1_device = self._create_device_with_connection(
@@ -466,19 +495,20 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
         self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
         path = reverse("upgrader:api_build_batch_upgrade", args=[shared_build.pk])
 
+        managed_device = self._create_device_with_connection(
+            name="managed",
+            organization=self.org,
+            mac_address="00:11:22:33:44:99",
+            model=shared_image.boards[0],
+        )
+
         self._login(username=self.administrator.username)
-        with self.subTest("Test org admin check upgradeable devices for shared build"):
+        with self.subTest("Test org admin preview is limited to managed devices"):
             response = self.client.get(path)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(
                 response.data,
-                {
-                    "device_firmwares": [],
-                    "devices": [
-                        str(org2_device.pk),
-                        str(org1_device.pk),
-                    ],
-                },
+                {"device_firmwares": [], "devices": [str(managed_device.pk)]},
             )
 
         with self.subTest("Test org admin cannot mass upgrade shared build"):
@@ -498,6 +528,7 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
                 {
                     "device_firmwares": [],
                     "devices": [
+                        str(managed_device.pk),
                         str(org2_device.pk),
                         str(org1_device.pk),
                     ],
