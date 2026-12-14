@@ -19,6 +19,7 @@ BatchUpgradeOperation = load_model("BatchUpgradeOperation")
 DeviceFirmware = load_model("DeviceFirmware")
 UpgradeOperation = load_model("UpgradeOperation")
 DeviceConnection = swapper.load_model("connection", "DeviceConnection")
+Organization = swapper.load_model("openwisp_users", "Organization")
 
 
 class TestTasks(TestUpgraderMixin, TransactionTestCase):
@@ -89,7 +90,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         real_refresh = UpgradeOperation.refresh_from_db
 
         def cancel_then_refresh(self, *args, **kwargs):
-            type(self).objects.filter(pk=self.pk).update(status="cancelled")
+            UpgradeOperation.objects.filter(pk=self.pk).update(status="cancelled")
             return real_refresh(self, *args, **kwargs)
 
         with mock.patch(self._mock_connect, return_value=True), mock.patch.object(
@@ -111,7 +112,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         )
 
         def cancel_then_timeout(self, *args, **kwargs):
-            type(self).objects.filter(pk=self.pk).update(status="cancelled")
+            UpgradeOperation.objects.filter(pk=self.pk).update(status="cancelled")
             raise SoftTimeLimitExceeded()
 
         with mock.patch(self._mock_connect, return_value=True), mock.patch.object(
@@ -130,7 +131,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         real_refresh = UpgradeOperation.refresh_from_db
 
         def delete_then_refresh(self, *args, **kwargs):
-            type(self).objects.filter(pk=self.pk).delete()
+            UpgradeOperation.objects.filter(pk=self.pk).delete()
             return real_refresh(self, *args, **kwargs)
 
         with mock.patch(self._mock_connect, return_value=True), mock.patch.object(
@@ -316,7 +317,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         operation.save(update_fields=["batch"])
         organization = operation.device.organization
         # Model a retry that observes the disabled organization before device cleanup.
-        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
         operation.refresh_from_db()
         self.assertEqual(operation.status, "pending")
         self.assertEqual(operation.device.is_deactivated(), False)

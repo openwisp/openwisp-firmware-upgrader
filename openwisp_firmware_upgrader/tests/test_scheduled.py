@@ -18,7 +18,9 @@ from .base import TestUpgraderMixin, time_travel
 UpgradeOperation = load_model("UpgradeOperation")
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
 Location = swapper.load_model("geo", "Location")
+Organization = swapper.load_model("openwisp_users", "Organization")
 OrganizationUser = swapper.load_model("openwisp_users", "OrganizationUser")
+Device = swapper.load_model("config", "Device")
 
 _upgrade_dispatch = "openwisp_firmware_upgrader.tasks.upgrade_firmware.apply_async"
 DeviceConnection = swapper.load_model("connection", "DeviceConnection")
@@ -724,7 +726,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
             if device_firmware.device_id == env["d1"].pk:
                 # Cache the old relation to ensure launch reloads persisted state.
                 self.assertEqual(device_firmware.device.organization_id, managed_org.pk)
-                type(env["d1"]).objects.filter(pk=env["d1"].pk).update(
+                Device.objects.filter(pk=env["d1"].pk).update(
                     organization=unmanaged_org
                 )
             return launch(instance, device_firmware)
@@ -902,7 +904,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
                 deleted_device.deactivate()
                 # Deactivation queues cache invalidation with this instance.
                 # Delete a fresh copy so Django doesn't clear the callback's PK.
-                type(deleted_device).objects.get(pk=deleted_device_id).delete()
+                Device.objects.get(pk=deleted_device_id).delete()
             return launch(instance, device_firmware)
 
         with mock.patch.object(
@@ -935,7 +937,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         batch = self._create_scheduled_batch(build=build)
         original_time = batch.scheduled_at
         organization = build.category.organization
-        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
 
         with self.assertRaises(ValidationError):
             batch.reschedule(scheduled_at=timezone.now() + timedelta(days=2))
@@ -943,3 +945,34 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         batch.refresh_from_db()
         self.assertEqual(batch.scheduled_at, original_time)
         self.assertEqual(batch.status, "scheduled")
+
+    @mock.patch("openwisp_firmware_upgrader.tasks.batch_upgrade_operation.delay")
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_due_batch_cancelled_when_organization_disabled(self, notify, dispatch):
+        device_firmware = self._create_device_firmware()
+        build = device_firmware.image.build
+        batch = self._create_scheduled_batch(build=build)
+        organization = build.category.organization
+        # Leave devices active to cover the window before asynchronous deactivation.
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+        device_firmware.device.refresh_from_db()
+        self.assertEqual(device_firmware.device.is_deactivated(), False)
+
+        with time_travel(batch.scheduled_at + timedelta(seconds=1)):
+            with self.assertLogs(
+                "openwisp_firmware_upgrader.base.models", level="INFO"
+            ) as logs:
+                tasks.execute_scheduled_upgrades.run()
+
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "cancelled")
+        self.assertEqual(batch.upgradeoperation_set.count(), 0)
+        self.assertEqual(
+            [entry.getMessage() for entry in logs.records],
+            [
+                f"Cancelled scheduled mass upgrade {batch.pk}: "
+                f"organization {organization.pk} is disabled."
+            ],
+        )
+        dispatch.assert_not_called()
+        notify.assert_not_called()

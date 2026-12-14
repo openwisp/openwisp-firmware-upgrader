@@ -43,6 +43,7 @@ DeviceFirmware = load_model("DeviceFirmware")
 Device = swapper.load_model("config", "Device")
 FirmwareImage = load_model("FirmwareImage")
 UpgradeOperation = load_model("UpgradeOperation")
+Organization = swapper.load_model("openwisp_users", "Organization")
 OrganizationUser = swapper.load_model("openwisp_users", "OrganizationUser")
 Location = swapper.load_model("geo", "Location")
 DeviceLocation = swapper.load_model("geo", "DeviceLocation")
@@ -1612,7 +1613,7 @@ class TestBatchUpgradeOperationViews(TestAPIUpgraderMixin, TestCase):
         batch = self._create_scheduled_batch(env["build2"])
         original_time = batch.scheduled_at
         organization = env["category"].organization
-        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
         self._login(self._get_admin().username)
 
         reschedule_url = reverse(

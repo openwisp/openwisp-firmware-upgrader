@@ -1880,6 +1880,25 @@ class TestAdmin(BaseTestAdmin, TestCase):
         self.assertEqual(batch.is_persistent, True)
         self.assertEqual(batch.firmwareless, True)
 
+    def test_disabled_organization_batch_shows_cancel_without_schedule_editor(self):
+        self._login()
+        build = self._create_build()
+        batch = BatchUpgradeOperation.objects.create(
+            build=build,
+            status="scheduled",
+            scheduled_at=timezone.now() + timedelta(days=1),
+        )
+        organization = build.category.organization
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+        url = reverse(
+            f"admin:{self.app_label}_batchupgradeoperation_change", args=[batch.pk]
+        )
+        response = self.client.get(url)
+        self.assertNotContains(response, 'id="batch-reschedule-btn"')
+        self.assertNotContains(response, 'id="batch-reschedule-form"')
+        self.assertContains(response, 'id="batch-cancel-btn"')
+        self.assertContains(response, 'id="ow-batch-cancel-modal"')
+
 
 class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
     _mock_upgrade = "openwisp_firmware_upgrader.upgraders.openwrt.OpenWrt.upgrade"

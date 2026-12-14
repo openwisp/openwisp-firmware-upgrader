@@ -1510,12 +1510,26 @@ class AbstractBatchUpgradeOperation(
                 try:
                     batch = (
                         cls.objects.select_for_update(of=("self",))
-                        .select_related("build")
+                        .select_related("build__category__organization")
                         .get(pk=batch_id)
                     )
                 except ObjectDoesNotExist:
                     continue
                 if batch.status != "scheduled" or batch.scheduled_at > now:
+                    continue
+                if (
+                    batch.organization_id
+                    and not batch.build.category.organization.is_active
+                ):
+                    # Disabling the organization cancels its scheduled work, even
+                    # before its devices are asynchronously deactivated.
+                    batch.status = "cancelled"
+                    batch.save(update_fields=["status", "modified"])
+                    logger.info(
+                        "Cancelled scheduled mass upgrade %s: organization %s is disabled.",
+                        batch.pk,
+                        batch.organization_id,
+                    )
                     continue
                 lock_category(batch.build.category_id)
                 result = cls.dry_run(

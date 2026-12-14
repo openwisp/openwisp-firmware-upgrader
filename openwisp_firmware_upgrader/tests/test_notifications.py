@@ -16,6 +16,7 @@ from .base import TestUpgraderMixin, time_travel
 
 UpgradeOperation = load_model("UpgradeOperation")
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
+Device = swapper.load_model("config", "Device")
 
 
 class TestPendingUpgradeReminders(TestUpgraderMixin, TransactionTestCase):
@@ -566,7 +567,7 @@ class TestScheduledUpgradeNotifications(TestUpgraderMixin, TransactionTestCase):
             device = device_fw.device
             device.name = "<img src=x onerror=alert(1)> **device** _router_ __router__"
             # Seed a legacy name without rendering it as a configuration hostname.
-            type(device).objects.filter(pk=device.pk).update(name=device.name)
+            Device.objects.filter(pk=device.pk).update(name=device.name)
             operation = self._create_pending_op(device_fw=device_fw)
             operation.status = "failed"
             operation.save()
@@ -574,7 +575,7 @@ class TestScheduledUpgradeNotifications(TestUpgraderMixin, TransactionTestCase):
 
         with self.subTest(notification="ordinary device name"):
             device.name = "Router 123"
-            type(device).objects.filter(pk=device.pk).update(name=device.name)
+            Device.objects.filter(pk=device.pk).update(name=device.name)
             operation = self._create_pending_op(device_fw=device_fw)
             operation.status = "failed"
             operation.save()

@@ -322,13 +322,6 @@ class BuildAdmin(BaseAdmin):
             # returning None will display the change list page again
             return None
         build = queryset.first()
-        if build.category.organization_id and not build.category.organization.is_active:
-            self.message_user(
-                request,
-                _("Cannot start a mass upgrade for a disabled organization."),
-                messages.ERROR,
-            )
-            return None
         upgrade_all = request.POST.get("upgrade_all")
         upgrade_related = request.POST.get("upgrade_related")
         upgrade_options = request.POST.get("upgrade_options")
@@ -921,9 +914,13 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         if not show_actions:
             return context
         prefix = f"admin:{opts.app_label}_{opts.model_name}"
-        context["batch_reschedule_url"] = reverse(f"{prefix}_reschedule", args=[obj.pk])
         context["batch_cancel_url"] = reverse(f"{prefix}_cancel", args=[obj.pk])
-        if obj.status == "scheduled":
+        if obj.status == "scheduled" and (
+            not obj.organization_id or obj.build.category.organization.is_active
+        ):
+            context["batch_reschedule_url"] = reverse(
+                f"{prefix}_reschedule", args=[obj.pk]
+            )
             context["reschedule_form"] = BatchRescheduleForm(
                 user=request.user,
                 organization_id=obj.build.category.organization_id,
