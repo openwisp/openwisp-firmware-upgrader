@@ -3,11 +3,13 @@ import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.core.exceptions import ValidationError
+from django.core.paginator import InvalidPage, Paginator
 from django.utils import timezone
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext_lazy as _
 
 from . import settings as app_settings
+from .constants import BATCH_UPGRADE_OPERATIONS_PER_PAGE
 
 logger = logging.getLogger(__name__)
 
@@ -96,3 +98,31 @@ def escape_notification_message(message):
     format fields. HTML escaping alone would still allow javascript: links.
     """
     return re.sub(r"[^\w ]|_", lambda match: f"&#{ord(match.group())};", str(message))
+
+
+def get_batch_upgrade_operations_page(
+    batch, user, page=1, status="", organization="", search=""
+):
+    """
+    Returns the page of upgrade operations of ``batch`` that ``user`` can see,
+    used by both the admin change page and the websocket snapshot so that
+    they always show the same rows.
+    """
+    queryset = batch.upgradeoperation_set.select_related(
+        "device", "image__build__category"
+    )
+    if not user.is_superuser:
+        queryset = queryset.filter(
+            device__organization_id__in=user.organizations_managed
+        )
+    if search:
+        queryset = queryset.filter(device__name__icontains=search)
+    if status:
+        queryset = queryset.filter(status=status)
+    if organization:
+        queryset = queryset.filter(device__organization_id=organization)
+    paginator = Paginator(queryset.order_by("id"), BATCH_UPGRADE_OPERATIONS_PER_PAGE)
+    try:
+        return paginator.page(page or 1)
+    except InvalidPage:
+        return paginator.page(1)

@@ -733,6 +733,59 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(response["batch_status"]["total"], 2)
         await communicator.disconnect()
 
+    async def test_batch_snapshot_is_paginated(self):
+        build = await sync_to_async(self._get_build)()
+        device_fw = await sync_to_async(self._create_device_firmware)()
+        batch = await sync_to_async(BatchUpgradeOperation.objects.create)(
+            build=build, status="in-progress"
+        )
+        for index in range(25):
+            await sync_to_async(UpgradeOperation.objects.create)(
+                device=device_fw.device,
+                image=device_fw.image,
+                batch=batch,
+                status="success" if index < 3 else "in-progress",
+            )
+        communicator = await self._get_batch_upgrade_progress_communicator(
+            str(batch.pk)
+        )
+
+        async def request_state(**kwargs):
+            await communicator.send_json_to({"type": "request_current_state", **kwargs})
+            return await communicator.receive_json_from()
+
+        with self.subTest("first page by default"):
+            response = await request_state()
+            self.assertEqual(len(response["operations"]), 20)
+            self.assertEqual(response["page"], 1)
+            self.assertEqual(response["num_pages"], 2)
+            self.assertEqual(response["total_rows"], 25)
+            self.assertEqual(response["batch_status"]["total"], 25)
+
+        with self.subTest("requested page"):
+            response = await request_state(page=2)
+            self.assertEqual(len(response["operations"]), 5)
+            self.assertEqual(response["page"], 2)
+
+        with self.subTest("filters are applied"):
+            response = await request_state(status="success")
+            self.assertEqual(len(response["operations"]), 3)
+            self.assertEqual(response["num_pages"], 1)
+            self.assertEqual(response["total_rows"], 3)
+
+        with self.subTest("invalid filter values are ignored"):
+            await communicator.send_json_to(
+                {"type": "request_current_state", "organization": "invalid"}
+            )
+            self.assertTrue(await communicator.receive_nothing())
+
+        with self.subTest("malformed values do not break the snapshot"):
+            response = await request_state(page=["x"], status=["success"], q={})
+            self.assertEqual(response["page"], 1)
+            self.assertEqual(response["operations"], [])
+
+        await communicator.disconnect()
+
     @patch(_mock_upgrade, return_value=True)
     @patch(_mock_connect, return_value=True)
     async def test_device_snapshot_includes_pending(self, *args):

@@ -2135,6 +2135,60 @@ class TestRealTimeProgress(
         self.assertIn("completed successfully", status_text)
         self._assert_no_js_errors()
 
+    def test_dynamic_operation_addition_respects_pagination(self):
+        batch_operation = BatchUpgradeOperation.objects.create(
+            build=self.build2, status="in-progress"
+        )
+
+        def add_operation(index):
+            device = self._create_device(
+                os=self.os,
+                model=self.image2.boards[0],
+                organization=self.org,
+                name=f"paginated-device-{index}",
+                mac_address=f"00:55:00:00:00:{index:02x}",
+            )
+            return UpgradeOperation.objects.create(
+                device=device,
+                image=self.image2,
+                batch=batch_operation,
+                status="in-progress",
+                progress=0,
+            )
+
+        for index in range(20):
+            add_operation(index)
+        self._prepare_batch(batch_operation)
+        self._wait_for_realtime_update(lambda driver: self._check_row_count(20))
+        publisher = BatchUpgradeProgressPublisher(batch_operation.pk)
+        for index in range(20, 25):
+            operation = add_operation(index)
+            publisher.publish_operation_progress(
+                str(operation.pk),
+                "in-progress",
+                0,
+                operation.modified,
+                {
+                    "device_id": operation.device_id,
+                    "device_name": operation.device.name,
+                    "image_name": str(self.image2),
+                },
+            )
+        # the count and the page links follow the new operations in real time
+        self._wait_for_realtime_update(
+            EC.text_to_be_present_in_element(
+                (By.CSS_SELECTOR, ".results-container .paginator"),
+                "25 upgrade operations",
+            )
+        )
+        self.assertEqual(
+            self.find_element(By.CSS_SELECTOR, ".pagination .current-page").text,
+            "Page 1 of 2",
+        )
+        # while rows beyond the page size are not appended to the current page
+        self.assertTrue(self._check_row_count(20))
+        self._assert_no_js_errors()
+
     def test_dynamic_operation_addition_to_batch(self):
         """Test dynamic addition of new operations to batch upgrade view"""
         batch_operation = BatchUpgradeOperation.objects.create(

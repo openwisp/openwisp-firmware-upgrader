@@ -2662,7 +2662,7 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 f"admin:{self.app_label}_batchupgradeoperation_change", args=[batch.pk]
             )
             with self.subTest("Test search + status filter"):
-                with self.assertNumQueries(22):
+                with self.assertNumQueries(20):
                     response = self.client.get(url + "?q=unique-test&status=success")
                 self.assertEqual(response.status_code, 200)
                 self.assertContains(response, "unique-test-device")

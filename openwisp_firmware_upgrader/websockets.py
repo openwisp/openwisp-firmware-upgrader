@@ -6,9 +6,12 @@ from asgiref.sync import async_to_sync, sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from channels.layers import get_channel_layer
 from django.contrib.auth import get_permission_codename
+from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 from swapper import load_model
+
+from .utils import get_batch_upgrade_operations_page
 
 logger = logging.getLogger(__name__)
 
@@ -240,12 +243,21 @@ class BatchUpgradeProgressConsumer(AuthenticatedWebSocketConsumer):
             # Get the batch operation and its upgrade operations
             batch_operation = await self._get_batch_upgrade_operation()
             if batch_operation:
-                # Get operations list
-                operations_list = await sync_to_async(list)(
-                    batch_operation.upgrade_operations.select_related(
-                        "device", "image__build__category"
-                    ).all()
-                )
+                # only the page the client is showing is sent, filtered and
+                # ordered like the admin change page renders it
+                try:
+                    page_obj = await sync_to_async(get_batch_upgrade_operations_page)(
+                        batch_operation,
+                        self.scope["user"],
+                        page=content.get("page", 1),
+                        status=str(content.get("status") or ""),
+                        organization=str(content.get("organization") or ""),
+                        search=str(content.get("q") or ""),
+                    )
+                    operations_list = await sync_to_async(list)(page_obj.object_list)
+                except (ValidationError, ValueError):
+                    # invalid filter values sent by the client
+                    return
 
                 def _serialize():
                     data = UpgradeOperationSerializer(operations_list, many=True).data
@@ -268,6 +280,9 @@ class BatchUpgradeProgressConsumer(AuthenticatedWebSocketConsumer):
                             "total": stats["total_operations"],
                         },
                         "operations": operations_data,
+                        "page": page_obj.number,
+                        "num_pages": page_obj.paginator.num_pages,
+                        "total_rows": page_obj.paginator.count,
                     }
                 )
         except (ConnectionError, TimeoutError):
