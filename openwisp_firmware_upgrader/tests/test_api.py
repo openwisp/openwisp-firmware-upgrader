@@ -924,6 +924,25 @@ class TestCategoryViews(TestAPIUpgraderMixin, TestCase):
             )
             self.assertEqual(response.status_code, 403)
 
+        with self.subTest("Organization is required on creation"):
+            response = self.client.post(list_view_path, {"name": "New category"})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "required")
+            self.assertEqual(Category.objects.count(), 1)
+
+        with self.subTest("Organization is required on full update"):
+            owned_category = self._create_category(name="Owned category")
+            url = reverse("upgrader:api_category_detail", args=[owned_category.pk])
+            response = self.client.put(
+                url, {"name": "Updated category"}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "required")
+            self.assertEqual(
+                Category.objects.get(pk=owned_category.pk).organization_id,
+                owned_category.organization_id,
+            )
+
     def test_category_list(self):
         self._create_category()
         self._create_category(name="New category")
