@@ -208,7 +208,9 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                 mac_address="00:11:22:33:77:01",
             )
             device.deactivate()
-            tasks.create_all_device_firmwares.run(image.pk)
+            with mock.patch.object(DeviceFirmware, "create_for_device") as create:
+                tasks.create_all_device_firmwares.run(image.pk)
+            self.assertNotIn(mock.call(device, image), create.call_args_list)
             self.assertEqual(DeviceFirmware.objects.filter(device=device).count(), 0)
 
         with self.subTest(
@@ -224,7 +226,9 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             )
             disabled_org.is_active = False
             disabled_org.save(update_fields=["is_active"])
-            tasks.create_all_device_firmwares.run(image.pk)
+            with mock.patch.object(DeviceFirmware, "create_for_device") as create:
+                tasks.create_all_device_firmwares.run(image.pk)
+            self.assertNotIn(mock.call(device, image), create.call_args_list)
             self.assertEqual(DeviceFirmware.objects.filter(device=device).count(), 0)
 
     def test_create_device_firmware_task_skips_ineligible_devices(self):
