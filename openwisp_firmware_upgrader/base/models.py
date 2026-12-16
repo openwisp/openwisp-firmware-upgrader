@@ -1976,7 +1976,11 @@ class AbstractUpgradeOperation(
             # 1. get the updated status
             # 2. get any log ling which may have been written
             #    concurrently in background workers, so we avoid overwriting
-            self.refresh_from_db()
+            self.refresh_from_db(
+                from_queryset=self._meta.model.objects.select_related(
+                    "device", "image", "batch"
+                )
+            )
             self.log_line(reason)
 
     @classmethod

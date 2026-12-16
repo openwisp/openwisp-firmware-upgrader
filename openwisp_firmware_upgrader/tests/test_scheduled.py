@@ -5,9 +5,10 @@ from unittest import mock
 import swapper
 from django.contrib.auth.models import Permission
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models.signals import post_save
 from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from kombu.exceptions import OperationalError
 
@@ -1084,11 +1085,18 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         ) as stats, mock.patch(
             "openwisp_firmware_upgrader.websockets."
             "BatchUpgradeProgressPublisher.publish_operation_progress"
-        ) as progress:
+        ) as progress, CaptureQueriesContext(
+            connection
+        ) as queries:
             UpgradeOperation.abort_for_disabled_organization(
                 sender=None, instance=organization
             )
         self.assertLessEqual(stats.call_count, 2)
+        device_table = connection.ops.quote_name(Device._meta.db_table)
+        device_queries = [
+            query["sql"] for query in queries if f"FROM {device_table}" in query["sql"]
+        ]
+        self.assertLessEqual(len(device_queries), 1, device_queries)
         batch.refresh_from_db()
         self.assertEqual(batch.status, "aborted")
         self.assertEqual(batch.upgradeoperation_set.filter(status="aborted").count(), 3)
