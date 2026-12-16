@@ -446,11 +446,11 @@ class OpenWrt(object):
         so at least we can stop the process using
         `subprocess.join(timeout=self.UPGRADE_TIMEOUT)`
         """
-        self.disconnect()
         self.log(_("Upgrade operation in progress..."), save=False)
         self.upgrade_operation.update_progress(UpgradeProgress.REFLASHING)
         # A concurrent abort can prevent the progress write; do not flash then.
         self._check_cancellation()
+        self.disconnect()
 
         failure_queue = Queue()
         subprocess = Process(
@@ -558,6 +558,18 @@ class OpenWrt(object):
             self.log(_("Upgrade completed successfully."), save=False)
             return
         # if all previous attempts failed
+        device = self.upgrade_operation.device
+        if (
+            type(device)
+            .objects.filter(pk=device.pk, organization__is_active=False)
+            .exists()
+        ):
+            self.log(
+                _(
+                    "The organization is disabled, which can prevent reconnection. "
+                    "The firmware result could not be confirmed."
+                )
+            )
         raise ReconnectionFailed(
             "Giving up, device not reachable anymore after upgrade"
         )

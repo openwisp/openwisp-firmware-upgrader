@@ -2623,7 +2623,13 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
 
         connection.connect.side_effect = disable_organization
         upgrader = OpenWrt(stale, connection)
-        with mock.patch.object(upgrader, "_verify_device_uuid") as verify:
+        with mock.patch.object(
+            upgrader,
+            "_verify_device_uuid",
+            side_effect=AssertionError(
+                "Upgrade proceeded after organization was disabled"
+            ),
+        ) as verify:
             with self.assertRaises(UpgradeAborted):
                 upgrader.upgrade(operation.image.file)
         verify.assert_not_called()
@@ -2708,18 +2714,53 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         device_firmware = self._create_device_firmware()
         operation = self._create_upgrade_operation(device_fw=device_firmware)
         upgrader = OpenWrt(operation, mock.Mock())
+        upgrader._non_critical_services_stopped = True
         update_progress = operation.update_progress
 
         def abort_before_progress(progress):
             UpgradeOperation.objects.filter(pk=operation.pk).update(status="aborted")
             update_progress(progress)
 
+        def restart_services():
+            upgrader.connection.disconnect.assert_not_called()
+
         with mock.patch.object(
             operation, "update_progress", side_effect=abort_before_progress
         ), mock.patch(
             "openwisp_firmware_upgrader.upgraders.openwrt.Process",
             side_effect=AssertionError("Flashing process must not start"),
-        ) as process:
+        ) as process, mock.patch.object(
+            upgrader, "_start_non_critical_services", side_effect=restart_services
+        ) as restart:
             with self.assertRaises(UpgradeAborted):
                 upgrader._reflash("/tmp/firmware")
         process.assert_not_called()
+        restart.assert_called_once()
+
+    def test_reconnection_failure_logs_disabled_organization(self):
+        device_firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=device_firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        upgrader.addresses = ["192.0.2.1"]
+        upgrader.RECONNECT_MAX_RETRIES = 1
+        organization = device_firmware.device.organization
+        for is_active in (False, True):
+            with self.subTest(is_active=is_active):
+                type(organization).objects.filter(pk=organization.pk).update(
+                    is_active=is_active
+                )
+                operation.log = ""
+                operation.save(update_fields=["log"])
+                with mock.patch.object(
+                    upgrader,
+                    "_refresh_addresses",
+                    side_effect=NoWorkingDeviceConnectionError(connection=None),
+                ), mock.patch("openwisp_firmware_upgrader.upgraders.openwrt.sleep"):
+                    with self.assertRaises(ReconnectionFailed):
+                        upgrader._write_checksum("checksum")
+                operation.refresh_from_db()
+                message = "The organization is disabled, which can prevent reconnection"
+                if is_active:
+                    self.assertNotIn(message, operation.log)
+                else:
+                    self.assertIn(message, operation.log)
