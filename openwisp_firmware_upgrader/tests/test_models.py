@@ -2673,3 +2673,31 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(notify.call_count, 1)
         self.assertIn("organization was disabled", notify.call_args.kwargs["message"])
         self.assertIn("upgrades completed", notify.call_args.kwargs["message"])
+
+    def test_device_upgrade_finishes_after_batch_is_aborted(self):
+        device_firmware = self._create_device_firmware()
+        batch = self._create_batch_upgrade_operation(
+            build=device_firmware.image.build, status="in-progress"
+        )
+        operation = self._create_upgrade_operation(
+            device_fw=device_firmware, batch=batch
+        )
+        BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="aborted")
+        upgrader = OpenWrt(operation, mock.Mock())
+        with mock.patch.multiple(
+            upgrader,
+            _test_connection=mock.DEFAULT,
+            _verify_device_uuid=mock.DEFAULT,
+            _test_checksum=mock.DEFAULT,
+            get_remote_path=mock.DEFAULT,
+            upload=mock.DEFAULT,
+            _test_image=mock.DEFAULT,
+            _reflash=mock.DEFAULT,
+            _write_checksum=mock.DEFAULT,
+        ) as methods:
+            upgrader.upgrade(operation.image.file)
+        methods["_reflash"].assert_called_once()
+        operation.status = "success"
+        self.assertTrue(operation._commit_result())
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "success")

@@ -1956,6 +1956,8 @@ class AbstractUpgradeOperation(
         Organization = swapper.load_model("openwisp_users", "Organization")
         if not Organization.objects.filter(pk=instance.pk, is_active=False).exists():
             return
+        # A stopped batch must not interrupt a device already flashing: its
+        # upgrade must finish to avoid leaving the device with broken firmware.
         operations = cls.objects.filter(
             device__organization_id=instance.pk,
             status__in=cls.CANCELLABLE_STATUS,
