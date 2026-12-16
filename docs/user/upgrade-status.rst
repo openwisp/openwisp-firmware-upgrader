@@ -133,9 +133,8 @@ Cancelled
 
 **Status**: ``cancelled``
 
-**Description**: The upgrade operation was manually stopped by the user
-before completion. This is a deliberate action taken through the admin
-interface or REST API.
+**Description**: The upgrade operation was stopped before completion,
+either by a user or because its organization was disabled.
 
 Users can cancel upgrades through the admin interface using the "Cancel"
 button that appears next to in-progress and pending operations.
@@ -182,8 +181,8 @@ An upgrade may also end prematurely or unsuccessfully:
 - ``aborted``: the system detects that one or more safety preconditions
   are not met *before* flashing begins and stops the operation without
   making any changes to the device;
-- ``cancelled``: the user manually stops the upgrade while it is still
-  safe to do so, firmware flash is prevented;
+- ``cancelled``: the upgrade is stopped while it is still safe to do so,
+  preventing the firmware flash;
 - ``failed``: the firmware flashing process completes, but the device does
   not become reachable afterward, it usually indicates a post-flash
   failure.
@@ -251,3 +250,15 @@ be deleted while it is still ``in-progress``. Once the batch reaches a
 terminal state such as ``success``, ``failed``, or ``cancelled``, it can
 be deleted from the admin interface if the user has the required delete
 permission.
+
+Disabled Organizations
+----------------------
+
+When an organization is disabled, its scheduled and queued mass upgrades
+are cancelled. Device upgrades that have not started flashing are also
+cancelled, whether they belong to a mass upgrade or not. An upgrade that
+has started flashing is allowed to finish because stopping it could damage
+the device.
+
+Mass upgrades using a shared build can continue for devices in active
+organizations. Devices in disabled organizations are skipped.

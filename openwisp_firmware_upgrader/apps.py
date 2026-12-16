@@ -2,6 +2,7 @@ from django.db.models.signals import post_save, pre_delete
 from django.utils.translation import gettext_lazy as _
 from swapper import get_model_name, load_model
 
+from openwisp_users.signals import organization_disabled
 from openwisp_utils.admin_theme.menu import register_menu_group
 from openwisp_utils.api.apps import ApiAppConfig
 from openwisp_utils.utils import default_or_test
@@ -30,6 +31,7 @@ class FirmwareUpdaterConfig(ApiAppConfig):
         self.connect_upgrade_signals()
         self.connect_delete_signals()
         self.connect_monitoring_signals()
+        self.connect_organization_signals()
 
     def register_menu_groups(self):
         register_menu_group(
@@ -154,6 +156,19 @@ class FirmwareUpdaterConfig(ApiAppConfig):
         health_status_changed.connect(
             UpgradeOperation.handle_health_status_changed,
             dispatch_uid="firmware_upgrader.health_status_changed",
+        )
+
+    def connect_organization_signals(self):
+        """Cancel waiting firmware upgrades when their organization is disabled."""
+        BatchUpgradeOperation = load_model("firmware_upgrader", "BatchUpgradeOperation")
+        UpgradeOperation = load_model("firmware_upgrader", "UpgradeOperation")
+        organization_disabled.connect(
+            BatchUpgradeOperation.cancel_for_disabled_organization,
+            dispatch_uid="firmware_upgrader.cancel_batches_for_disabled_organization",
+        )
+        organization_disabled.connect(
+            UpgradeOperation.cancel_for_disabled_organization,
+            dispatch_uid="firmware_upgrader.cancel_upgrades_for_disabled_organization",
         )
 
 

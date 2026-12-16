@@ -2301,12 +2301,22 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         self, *_args
     ):
         env = self._create_upgrade_env()
-        batch = BatchUpgradeOperation.objects.create(build=env["build2"])
+        batch = BatchUpgradeOperation.objects.create(
+            build=env["build2"], status="in-progress"
+        )
         op1 = UpgradeOperation.objects.create(
-            device=env["d1"], image=env["image2a"], batch=batch, status="in-progress"
+            device=env["d1"],
+            image=env["image2a"],
+            batch=batch,
+            status="in-progress",
+            progress=100,
         )
         op2 = UpgradeOperation.objects.create(
-            device=env["d2"], image=env["image2b"], batch=batch, status="in-progress"
+            device=env["d2"],
+            image=env["image2b"],
+            batch=batch,
+            status="in-progress",
+            progress=100,
         )
         org = env["category"].organization
         org.is_active = False

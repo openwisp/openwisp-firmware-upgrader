@@ -999,3 +999,57 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(device_firmware.image_id, original_image_id)
         self.assertFalse(batch.upgradeoperation_set.exists())
         dispatch.assert_not_called()
+
+    def test_disabling_organization_cancels_waiting_batches(self):
+        build = self._create_build()
+        organization = build.category.organization
+        scheduled = self._create_scheduled_batch(build=build)
+        queued = BatchUpgradeOperation.objects.create(build=build, status="idle")
+        firmware = self._create_device_firmware(
+            image=self._create_firmware_image(build=build)
+        )
+        operation = UpgradeOperation.objects.create(
+            device=firmware.device, image=firmware.image
+        )
+        flashing = UpgradeOperation.objects.create(
+            device=self._create_device(
+                organization=organization,
+                name="flashing-device",
+                mac_address="00:11:22:33:44:ee",
+            ),
+            image=firmware.image,
+            progress=100,
+        )
+        other = self._create_scheduled_batch(
+            build=self._create_build(
+                organization=self._create_org(name="Other organization")
+            )
+        )
+
+        with self.assertRaisesMessage(ValueError, "rollback"):
+            with transaction.atomic():
+                organization.is_active = False
+                organization.save(update_fields=["is_active"])
+                raise ValueError("rollback")
+        scheduled.refresh_from_db()
+        queued.refresh_from_db()
+        operation.refresh_from_db()
+        flashing.refresh_from_db()
+        self.assertEqual(scheduled.status, "scheduled")
+        self.assertEqual(queued.status, "idle")
+        self.assertEqual(operation.status, "in-progress")
+        self.assertEqual(flashing.status, "in-progress")
+
+        organization.refresh_from_db()
+        organization.is_active = False
+        organization.save(update_fields=["is_active"])
+        scheduled.refresh_from_db()
+        queued.refresh_from_db()
+        operation.refresh_from_db()
+        flashing.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(scheduled.status, "cancelled")
+        self.assertEqual(queued.status, "cancelled")
+        self.assertEqual(operation.status, "cancelled")
+        self.assertEqual(flashing.status, "in-progress")
+        self.assertEqual(other.status, "scheduled")

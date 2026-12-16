@@ -1134,16 +1134,14 @@ class AbstractBatchUpgradeOperation(
     def _launch_device_firmware(self, device_fw):
         try:
             with transaction.atomic():
-                # Lock the device and organization until the child is committed.
-                # Otherwise a batch can use an active organization cached before
-                # it was disabled and change the firmware assignment afterward.
+                # Reload the organization because it may have been disabled
+                # since the batch selected this device.
                 Device = swapper.load_model("config", "Device")
                 try:
-                    device = (
-                        Device.objects.select_related("organization")
-                        .select_for_update()
-                        .get(pk=device_fw.device_id)
-                    )
+                    devices = Device.objects.select_related("organization")
+                    if self.scheduled_at is not None:
+                        devices = devices.select_for_update(of=("self",))
+                    device = devices.get(pk=device_fw.device_id)
                 except Device.DoesNotExist:
                     logger.warning(
                         "Skipped device %s in mass upgrade %s: device was deleted",
@@ -1471,6 +1469,24 @@ class AbstractBatchUpgradeOperation(
             _("Cannot cancel mass upgrade with status: %(status)s")
             % {"status": self.status}
         )
+
+    @classmethod
+    def cancel_for_disabled_organization(cls, sender, instance, **kwargs):
+        Organization = swapper.load_model("openwisp_users", "Organization")
+        if not Organization.objects.filter(pk=instance.pk, is_active=False).exists():
+            return
+        batches = cls.objects.filter(
+            build__category__organization_id=instance.pk,
+            status__in=("idle", "scheduled"),
+        )
+        for batch in batches.iterator():
+            with transaction.atomic():
+                updated = cls.objects.filter(
+                    pk=batch.pk, status__in=("idle", "scheduled")
+                ).update(status="cancelled", modified=timezone.now())
+                if updated:
+                    batch.status = "cancelled"
+                    batch.save(update_fields=["status", "modified"])
 
     def reschedule(self, **fields):
         """Applies validated schedule changes under a row lock while scheduled."""
@@ -1845,7 +1861,7 @@ class AbstractUpgradeOperation(
         if save:
             self.save()
 
-    def cancel(self):
+    def cancel(self, reason=None):
         """Cancels the upgrade operation if conditions are met, atomically."""
         with transaction.atomic():
             # Always lock the batch before its child.
@@ -1886,7 +1902,24 @@ class AbstractUpgradeOperation(
             # 2. get any log ling which may have been written
             #    concurrently in background workers, so we avoid overwriting
             self.refresh_from_db()
-            self.log_line(_("Upgrade operation has been cancelled by user"))
+            self.log_line(reason or _("Upgrade operation has been cancelled by user"))
+
+    @classmethod
+    def cancel_for_disabled_organization(cls, sender, instance, **kwargs):
+        Organization = swapper.load_model("openwisp_users", "Organization")
+        if not Organization.objects.filter(pk=instance.pk, is_active=False).exists():
+            return
+        operations = cls.objects.filter(
+            device__organization_id=instance.pk,
+            status__in=cls.CANCELLABLE_STATUS,
+            progress__lt=UpgradeProgress.CANCELLATION_THRESHOLD,
+        )
+        for operation in operations.iterator():
+            try:
+                operation.cancel(reason=_("Organization disabled"))
+            except (cls.DoesNotExist, ValueError):
+                # The worker may have finished or started flashing meanwhile.
+                continue
 
     def _calculate_next_retry(self):
         options = app_settings.PERSISTENT_RETRY_OPTIONS

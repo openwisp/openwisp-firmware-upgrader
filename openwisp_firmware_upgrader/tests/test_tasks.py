@@ -183,8 +183,8 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             operation = UpgradeOperation.objects.create(
                 device=device_fw.device, image=device_fw.image
             )
-            org.is_active = False
-            org.save(update_fields=["is_active"])
+            # Using update() to skip the disabled_organization signal
+            Organization.objects.filter(pk=org.pk).update(is_active=False)
             with mock.patch.object(
                 DeviceConnection, "get_working_connection"
             ) as mocked_connection:
