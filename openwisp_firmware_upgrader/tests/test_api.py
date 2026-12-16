@@ -2437,7 +2437,7 @@ class TestDeviceFirmwareImageViewsTransaction(
             self.assertEqual(response.status_code, 403)
             self.assertEqual(
                 response.data["detail"],
-                "Firmware upgrades are not allowed for deactivated devices.",
+                "Firmware upgrades are not allowed for disabled organizations.",
             )
 
         self.assertEqual(DeviceFirmware.objects.count(), 0)

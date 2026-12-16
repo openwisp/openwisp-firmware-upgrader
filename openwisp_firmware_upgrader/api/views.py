@@ -451,10 +451,10 @@ class DeviceFirmwareDetailView(
                 # will either raise a PermissionDenied exception, or simply
                 # return None.
                 self.assert_parent_exists()
-                if self._device.is_deactivated():
-                    raise PermissionDenied(DEACTIVATED_DEVICE_FIRMWARE_ERROR)
                 if not self._device.organization.is_active:
                     raise PermissionDenied(DISABLED_ORGANIZATION_FIRMWARE_ERROR)
+                if self._device.is_deactivated():
+                    raise PermissionDenied(DEACTIVATED_DEVICE_FIRMWARE_ERROR)
                 self.check_permissions(clone_request(self.request, "POST"))
                 return None
             else:
