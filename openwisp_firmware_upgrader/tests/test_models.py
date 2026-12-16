@@ -25,6 +25,7 @@ from ..exceptions import (
 from ..hardware import FIRMWARE_IMAGE_MAP, REVERSE_FIRMWARE_IMAGE_MAP
 from ..swapper import load_model
 from ..tasks import upgrade_firmware
+from ..upgraders.openwrt import OpenWrt
 from .base import TestUpgraderMixin, time_travel
 
 Group = swapper.load_model("openwisp_users", "Group")
@@ -1861,7 +1862,10 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
                     operation.upgrade()
                 mocked.assert_not_called()
                 operation.refresh_from_db()
-                self.assertEqual(operation.status, "aborted")
+                self.assertEqual(
+                    operation.status,
+                    "cancelled" if label == "disabled-organization" else "aborted",
+                )
 
     def test_device_fw_not_created_on_device_connection_save(self):
         org = self._get_org()
@@ -2564,3 +2568,69 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         batch.refresh_from_db()
         self.assertEqual(operation.status, "cancelled")
         self.assertEqual(batch.status, "cancelled")
+
+    def test_worker_progress_and_log_preserve_organization_cancellation(self):
+        device_firmware = self._create_device_firmware()
+        operation = UpgradeOperation.objects.create(
+            device=device_firmware.device, image=device_firmware.image
+        )
+        stale = UpgradeOperation.objects.get(pk=operation.pk)
+        organization = device_firmware.device.organization
+        organization.is_active = False
+        organization.save(update_fields=["is_active"])
+        operation.refresh_from_db()
+        cancellation_log = operation.log
+        self.assertEqual(operation.status, "cancelled")
+
+        with self.subTest("progress"):
+            stale.update_progress(10)
+            operation.refresh_from_db()
+            self.assertEqual(operation.status, "cancelled")
+            self.assertEqual(operation.log, cancellation_log)
+
+        with self.subTest("log"):
+            UpgradeOperation.objects.filter(pk=operation.pk).update(
+                status="cancelled", log=cancellation_log
+            )
+            stale.status = "in-progress"
+            stale.log = ""
+            stale.log_line("Worker progress")
+            operation.refresh_from_db()
+            self.assertEqual(operation.status, "cancelled")
+            self.assertEqual(operation.log, cancellation_log)
+
+    def test_worker_progress_saves_buffered_log(self):
+        device_firmware = self._create_device_firmware()
+        operation = UpgradeOperation.objects.create(
+            device=device_firmware.device, image=device_firmware.image
+        )
+        operation.log_line("Connected", save=False)
+        operation.update_progress(10)
+        operation.refresh_from_db()
+        self.assertEqual(operation.progress, 10)
+        self.assertEqual(operation.log, "Connected")
+
+    def test_organization_disabled_during_connection_stops_upgrade(self):
+        device_firmware = self._create_device_firmware()
+        operation = UpgradeOperation.objects.create(
+            device=device_firmware.device, image=device_firmware.image
+        )
+        stale = UpgradeOperation.objects.get(pk=operation.pk)
+        organization = device_firmware.device.organization
+        connection = mock.Mock()
+
+        def disable_organization():
+            organization.is_active = False
+            organization.save(update_fields=["is_active"])
+            return True
+
+        connection.connect.side_effect = disable_organization
+        upgrader = OpenWrt(stale, connection)
+        with mock.patch.object(upgrader, "_verify_device_uuid") as verify:
+            with self.assertRaises(UpgradeCancelled):
+                upgrader.upgrade(operation.image.file)
+        verify.assert_not_called()
+        connection.disconnect.assert_called_once()
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "cancelled")
+        self.assertIn("Organization disabled", operation.log)

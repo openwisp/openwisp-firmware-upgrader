@@ -1834,7 +1834,10 @@ class AbstractUpgradeOperation(
             self.log = line
         logger.info(f"# {line}")
         if save:
-            if update_fields is None:
+            if self.status == "in-progress" and not self._state.adding:
+                if not self._save_worker_update(update_fields or ["log", "progress"]):
+                    return
+            elif update_fields is None:
                 self.save()
             else:
                 self.save(update_fields=update_fields)
@@ -1859,7 +1862,24 @@ class AbstractUpgradeOperation(
             )
         self.progress = int(progress)
         if save:
-            self.save()
+            if self.status == "in-progress" and not self._state.adding:
+                self._save_worker_update(["progress", "log"])
+            else:
+                self.save()
+
+    def _save_worker_update(self, fields):
+        # A stale worker must not restore a cancellation or erase its log.
+        with transaction.atomic():
+            values = {field: getattr(self, field) for field in fields}
+            values["modified"] = timezone.now()
+            updated = self._meta.model.objects.filter(
+                pk=self.pk, status="in-progress"
+            ).update(**values)
+            if not updated:
+                self.refresh_from_db()
+                return False
+            self.save(update_fields=[*fields, "modified"])
+            return True
 
     def cancel(self, reason=None):
         """Cancels the upgrade operation if conditions are met, atomically."""

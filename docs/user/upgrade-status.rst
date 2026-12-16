@@ -258,7 +258,8 @@ When an organization is disabled, its scheduled and queued mass upgrades
 are cancelled. Device upgrades that have not started flashing are also
 cancelled, whether they belong to a mass upgrade or not. An upgrade that
 has started flashing is allowed to finish because stopping it could damage
-the device.
+the device. If a worker detects the disabled organization before
+cancellation reaches it, the operation is marked ``aborted`` instead.
 
 Mass upgrades using a shared build can continue for devices in active
 organizations. Devices in disabled organizations are skipped.
