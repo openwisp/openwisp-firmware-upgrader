@@ -2764,3 +2764,50 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
                     self.assertNotIn(message, operation.log)
                 else:
                     self.assertIn(message, operation.log)
+
+    def test_notification_failure_does_not_skip_disabling_upgrades(self):
+        firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=firmware)
+        batch = self._create_scheduled_batch(build=firmware.image.build)
+        organization = firmware.device.organization
+        with mock.patch(
+            "openwisp_notifications.signals.notify.send",
+            side_effect=RuntimeError("notification unavailable"),
+        ) as notify, mock.patch("django.db.backends.base.base.logger.error") as log:
+            organization.is_active = False
+            organization.save(update_fields=["is_active"])
+        notify.assert_called()
+        log.assert_called()
+        operation.refresh_from_db()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(operation.status, "aborted")
+
+    def test_disabled_organization_before_reflash_stops_upgrade(self):
+        firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        organization = firmware.device.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        with mock.patch(
+            "openwisp_firmware_upgrader.upgraders.openwrt.Process",
+            side_effect=AssertionError("Flashing process must not start"),
+        ) as process:
+            with self.assertRaises(UpgradeAborted):
+                upgrader._reflash("/tmp/firmware")
+        process.assert_not_called()
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "aborted")
+
+    def test_preflash_abort_restores_services_if_receiver_stopped_operation(self):
+        firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        upgrader._non_critical_services_stopped = True
+        organization = firmware.device.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        operation.abort("Organization disabled")
+        with mock.patch.object(upgrader, "_start_non_critical_services") as restart:
+            with self.assertRaises(UpgradeAborted):
+                upgrader._reflash("/tmp/firmware")
+        restart.assert_called_once()

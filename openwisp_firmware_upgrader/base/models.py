@@ -1413,15 +1413,17 @@ class AbstractBatchUpgradeOperation(
                 description += " " + _(
                     "Some device upgrades completed before the mass upgrade stopped."
                 )
-        transaction.on_commit(
-            partial(
-                notify.send,
+
+        def send_completion():
+            notify.send(
                 sender=instance,
                 type="generic_message",
                 target=instance,
                 message=escape_notification_message(description),
             )
-        )
+
+        # A delivery failure must not stop organization-disable cleanup.
+        transaction.on_commit(send_completion, robust=instance.status == "aborted")
         instance._previous_status = instance.status
 
     def cancel(self):

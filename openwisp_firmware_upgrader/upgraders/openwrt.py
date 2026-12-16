@@ -6,7 +6,9 @@ from time import sleep
 
 import jsonschema
 from billiard import Process, Queue
+from django.db import transaction
 from django.utils.translation import gettext_lazy as _
+from swapper import load_model
 
 from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
 
@@ -446,8 +448,25 @@ class OpenWrt(object):
         so at least we can stop the process using
         `subprocess.join(timeout=self.UPGRADE_TIMEOUT)`
         """
-        self.log(_("Upgrade operation in progress..."), save=False)
-        self.upgrade_operation.update_progress(UpgradeProgress.REFLASHING)
+        Organization = load_model("openwisp_users", "Organization")
+        # Lock organization row to prevent concurrent organization disablement while flashing
+        with transaction.atomic():
+            organization = Organization.objects.select_for_update().get(
+                pk=self.upgrade_operation.device.organization_id
+            )
+            if organization.is_active:
+                self.log(_("Upgrade operation in progress..."), save=False)
+                self.upgrade_operation.update_progress(UpgradeProgress.REFLASHING)
+        # Abort after releasing the organization lock: it can also lock the batch.
+        if not organization.is_active:
+            try:
+                self.upgrade_operation.abort(
+                    _("Upgrade aborted because the organization has been disabled.")
+                )
+            except ValueError:
+                # Another worker may have stopped it before this abort.
+                if self.upgrade_operation.status not in ("aborted", "cancelled"):
+                    raise
         # A concurrent abort can prevent the progress write; do not flash then.
         self._check_cancellation()
         self.disconnect()
