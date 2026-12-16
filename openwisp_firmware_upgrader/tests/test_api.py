@@ -1069,6 +1069,27 @@ class TestCategoryViews(TestAPIUpgraderMixin, TestCase):
         self.assertEqual(r.status_code, 204)
         self.assertEqual(Category.objects.count(), 0)
 
+    def test_category_update_cannot_share_owned_build(self):
+        category = self._create_category()
+        build = self._create_build(category=category)
+        other_org = self._create_org(name="Other", slug="other")
+        self._create_administrator(
+            organizations=[other_org], username="other", email="other@example.com"
+        )
+        build_url = reverse("upgrader:api_build_detail", args=[build.pk])
+        self._login("other")
+        self.assertEqual(self.client.get(build_url).status_code, 404)
+        self._login()
+        category_url = reverse("upgrader:api_category_detail", args=[category.pk])
+        response = self.client.put(
+            category_url, {"name": "Renamed"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        category.refresh_from_db()
+        self.assertEqual(category.organization_id, self.org.pk)
+        self._login("other")
+        self.assertEqual(self.client.get(build_url).status_code, 404)
+
 
 class TestBatchUpgradeOperationViews(TestAPIUpgraderMixin, TestCase):
     def _serialize_upgrade_env(self, upgrade_env, action="list"):
