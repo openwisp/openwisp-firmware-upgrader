@@ -46,6 +46,7 @@ class Migration(migrations.Migration):
                     ("success", "completed successfully"),
                     ("failed", "completed with some failures"),
                     ("cancelled", "completed with some cancellations"),
+                    ("aborted", "aborted"),
                 ],
                 default="idle",
                 max_length=12,

@@ -84,7 +84,7 @@ The list of batch upgrade operations provides the following filters:
 
 - ``build`` (Firmware build ID)
 - ``status`` (One of: idle, scheduled, in-progress, success, failed,
-  cancelled)
+  cancelled, aborted)
 - ``is_persistent`` (true or false)
 - ``scheduled_at`` (launch time of a scheduled batch); also accepts the
   ``scheduled_at__gte`` and ``scheduled_at__lte`` range lookups

@@ -1862,10 +1862,7 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
                     operation.upgrade()
                 mocked.assert_not_called()
                 operation.refresh_from_db()
-                self.assertEqual(
-                    operation.status,
-                    "cancelled" if label == "disabled-organization" else "aborted",
-                )
+                self.assertEqual(operation.status, "aborted")
 
     def test_device_fw_not_created_on_device_connection_save(self):
         org = self._get_org()
@@ -2339,7 +2336,7 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
     @mock.patch(
         "openwisp_controller.connection.apps.ConnectionConfig._launch_update_config"
     )
-    def test_batch_upgrade_cancelled_when_organization_disabled_before_worker_runs(
+    def test_batch_upgrade_aborted_when_organization_disabled_before_worker_runs(
         self, *_args
     ):
         env = self._create_upgrade_env()
@@ -2351,7 +2348,7 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         org.save(update_fields=["is_active"])
         batch.upgrade(firmwareless=False)
         batch.refresh_from_db()
-        self.assertEqual(batch.status, "cancelled")
+        self.assertEqual(batch.status, "aborted")
         self.assertEqual(batch.upgradeoperation_set.count(), 0)
 
     @mock.patch(
@@ -2569,7 +2566,7 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(operation.status, "cancelled")
         self.assertEqual(batch.status, "cancelled")
 
-    def test_worker_progress_and_log_preserve_organization_cancellation(self):
+    def test_worker_progress_and_log_preserve_organization_abort(self):
         device_firmware = self._create_device_firmware()
         operation = UpgradeOperation.objects.create(
             device=device_firmware.device, image=device_firmware.image
@@ -2580,23 +2577,23 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         organization.save(update_fields=["is_active"])
         operation.refresh_from_db()
         cancellation_log = operation.log
-        self.assertEqual(operation.status, "cancelled")
+        self.assertEqual(operation.status, "aborted")
 
         with self.subTest("progress"):
             stale.update_progress(10)
             operation.refresh_from_db()
-            self.assertEqual(operation.status, "cancelled")
+            self.assertEqual(operation.status, "aborted")
             self.assertEqual(operation.log, cancellation_log)
 
         with self.subTest("log"):
             UpgradeOperation.objects.filter(pk=operation.pk).update(
-                status="cancelled", log=cancellation_log
+                status="aborted", log=cancellation_log
             )
             stale.status = "in-progress"
             stale.log = ""
             stale.log_line("Worker progress")
             operation.refresh_from_db()
-            self.assertEqual(operation.status, "cancelled")
+            self.assertEqual(operation.status, "aborted")
             self.assertEqual(operation.log, cancellation_log)
 
     def test_worker_progress_saves_buffered_log(self):
@@ -2627,10 +2624,24 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         connection.connect.side_effect = disable_organization
         upgrader = OpenWrt(stale, connection)
         with mock.patch.object(upgrader, "_verify_device_uuid") as verify:
-            with self.assertRaises(UpgradeCancelled):
+            with self.assertRaises(UpgradeAborted):
                 upgrader.upgrade(operation.image.file)
         verify.assert_not_called()
         connection.disconnect.assert_called_once()
         operation.refresh_from_db()
-        self.assertEqual(operation.status, "cancelled")
+        self.assertEqual(operation.status, "aborted")
         self.assertIn("Organization disabled", operation.log)
+
+    def test_batch_with_only_aborted_operations_is_aborted(self):
+        device_firmware = self._create_device_firmware()
+        batch = self._create_batch_upgrade_operation(
+            build=device_firmware.image.build, status="in-progress"
+        )
+        UpgradeOperation.objects.create(
+            device=device_firmware.device,
+            image=device_firmware.image,
+            batch=batch,
+            status="aborted",
+        )
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")

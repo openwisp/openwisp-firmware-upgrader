@@ -159,16 +159,16 @@ class FirmwareUpdaterConfig(ApiAppConfig):
         )
 
     def connect_organization_signals(self):
-        """Cancel waiting firmware upgrades when their organization is disabled."""
+        """Stop waiting firmware upgrades when their organization is disabled."""
         BatchUpgradeOperation = load_model("firmware_upgrader", "BatchUpgradeOperation")
         UpgradeOperation = load_model("firmware_upgrader", "UpgradeOperation")
         organization_disabled.connect(
-            BatchUpgradeOperation.cancel_for_disabled_organization,
-            dispatch_uid="firmware_upgrader.cancel_batches_for_disabled_organization",
+            BatchUpgradeOperation.abort_for_disabled_organization,
+            dispatch_uid="firmware_upgrader.abort_batches_for_disabled_organization",
         )
         organization_disabled.connect(
-            UpgradeOperation.cancel_for_disabled_organization,
-            dispatch_uid="firmware_upgrader.cancel_upgrades_for_disabled_organization",
+            UpgradeOperation.abort_for_disabled_organization,
+            dispatch_uid="firmware_upgrader.abort_upgrades_for_disabled_organization",
         )
 
 

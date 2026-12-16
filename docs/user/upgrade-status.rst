@@ -113,6 +113,7 @@ proceed with the upgrade.
 - Device UUID mismatch (wrong device targeted)
 - Insufficient memory on the device
 - Invalid or corrupted firmware image
+- The device's organization was disabled
 
 **What happens when aborted:**
 
@@ -133,8 +134,8 @@ Cancelled
 
 **Status**: ``cancelled``
 
-**Description**: The upgrade operation was stopped before completion,
-either by a user or because its organization was disabled.
+**Description**: The upgrade operation was stopped by a user before
+completion, through the admin interface or REST API.
 
 Users can cancel upgrades through the admin interface using the "Cancel"
 button that appears next to in-progress and pending operations.
@@ -181,7 +182,7 @@ An upgrade may also end prematurely or unsuccessfully:
 - ``aborted``: the system detects that one or more safety preconditions
   are not met *before* flashing begins and stops the operation without
   making any changes to the device;
-- ``cancelled``: the upgrade is stopped while it is still safe to do so,
+- ``cancelled``: a user stops the upgrade while it is still safe to do so,
   preventing the firmware flash;
 - ``failed``: the firmware flashing process completes, but the device does
   not become reachable afterward, it usually indicates a post-flash
@@ -247,19 +248,18 @@ terminal states before deleting it.
 
 The same rule applies to mass upgrades: a batch upgrade operation cannot
 be deleted while it is still ``in-progress``. Once the batch reaches a
-terminal state such as ``success``, ``failed``, or ``cancelled``, it can
-be deleted from the admin interface if the user has the required delete
-permission.
+terminal state such as ``success``, ``failed``, ``aborted``, or
+``cancelled``, it can be deleted from the admin interface if the user has
+the required delete permission.
 
 Disabled Organizations
 ----------------------
 
 When an organization is disabled, its scheduled and queued mass upgrades
-are cancelled. Device upgrades that have not started flashing are also
-cancelled, whether they belong to a mass upgrade or not. An upgrade that
-has started flashing is allowed to finish because stopping it could damage
-the device. If a worker detects the disabled organization before
-cancellation reaches it, the operation is marked ``aborted`` instead.
+are aborted. Device upgrades that have not started flashing are also
+aborted, whether they belong to a mass upgrade or not. An upgrade that has
+started flashing is allowed to finish because stopping it could damage the
+device.
 
 Mass upgrades using a shared build can continue for devices in active
 organizations. Devices in disabled organizations are skipped.

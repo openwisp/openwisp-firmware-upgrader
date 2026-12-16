@@ -948,7 +948,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
 
     @mock.patch("openwisp_firmware_upgrader.tasks.batch_upgrade_operation.delay")
     @mock.patch("openwisp_notifications.signals.notify.send")
-    def test_due_batch_cancelled_when_organization_disabled(self, notify, dispatch):
+    def test_due_batch_aborted_when_organization_disabled(self, notify, dispatch):
         device_firmware = self._create_device_firmware()
         build = device_firmware.image.build
         batch = self._create_scheduled_batch(build=build)
@@ -959,20 +959,18 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(device_firmware.device.is_deactivated(), False)
 
         with time_travel(batch.scheduled_at + timedelta(seconds=1)):
-            with self.assertLogs(
-                "openwisp_firmware_upgrader.base.models", level="INFO"
-            ) as logs:
+            with mock.patch(
+                "openwisp_firmware_upgrader.base.models.logger.info"
+            ) as log:
                 tasks.execute_scheduled_upgrades.run()
 
         batch.refresh_from_db()
-        self.assertEqual(batch.status, "cancelled")
+        self.assertEqual(batch.status, "aborted")
         self.assertEqual(batch.upgradeoperation_set.count(), 0)
-        self.assertEqual(
-            [entry.getMessage() for entry in logs.records],
-            [
-                f"Cancelled scheduled mass upgrade {batch.pk}: "
-                f"organization {organization.pk} is disabled."
-            ],
+        log.assert_called_once_with(
+            "Aborted scheduled mass upgrade %s: organization %s is disabled.",
+            batch.pk,
+            organization.pk,
         )
         dispatch.assert_not_called()
         notify.assert_not_called()
@@ -1000,7 +998,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertFalse(batch.upgradeoperation_set.exists())
         dispatch.assert_not_called()
 
-    def test_disabling_organization_cancels_waiting_batches(self):
+    def test_disabling_organization_aborts_waiting_batches(self):
         build = self._create_build()
         organization = build.category.organization
         scheduled = self._create_scheduled_batch(build=build)
@@ -1048,8 +1046,8 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         operation.refresh_from_db()
         flashing.refresh_from_db()
         other.refresh_from_db()
-        self.assertEqual(scheduled.status, "cancelled")
-        self.assertEqual(queued.status, "cancelled")
-        self.assertEqual(operation.status, "cancelled")
+        self.assertEqual(scheduled.status, "aborted")
+        self.assertEqual(queued.status, "aborted")
+        self.assertEqual(operation.status, "aborted")
         self.assertEqual(flashing.status, "in-progress")
         self.assertEqual(other.status, "scheduled")

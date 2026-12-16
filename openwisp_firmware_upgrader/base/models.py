@@ -645,6 +645,7 @@ class AbstractBatchUpgradeOperation(
         ("success", _("completed successfully")),
         ("failed", _("completed with some failures")),
         ("cancelled", _("completed with some cancellations")),
+        ("aborted", _("aborted")),
     )
     status = models.CharField(
         max_length=12, choices=STATUS_CHOICES, default=STATUS_CHOICES[0][0]
@@ -997,7 +998,7 @@ class AbstractBatchUpgradeOperation(
                 self.build.category.organization_id
                 and not self.build.category.organization.is_active
             ):
-                self.status = "cancelled"
+                self.status = "aborted"
                 self.save(update_fields=["status", "modified"])
                 return
             # Recovered scheduled launches may replay tasks with old options.
@@ -1290,6 +1291,7 @@ class AbstractBatchUpgradeOperation(
 
         Status determination rules:
         - 'in-progress': If any operation is still in progress or pending
+        - 'aborted': If all operations were aborted
         - 'cancelled': If completed and any operation was cancelled
         - 'failed': If completed and any operation failed or aborted
         - 'success': If all operations completed successfully
@@ -1299,6 +1301,8 @@ class AbstractBatchUpgradeOperation(
         # Determine overall batch status based on individual operation statuses
         if stats["in_progress"] > 0 or stats["pending"] > 0:
             new_status = "in-progress"
+        elif stats["aborted"] == stats["total_operations"] and stats["aborted"] > 0:
+            new_status = "aborted"
         elif stats["failed"] > 0 or stats["aborted"] > 0:
             new_status = "failed"
         elif stats["cancelled"] > 0:
@@ -1379,7 +1383,7 @@ class AbstractBatchUpgradeOperation(
         """
         if (
             created
-            or instance.status not in ("success", "failed")
+            or instance.status not in ("success", "failed", "aborted")
             or not instance.upgradeoperation_set.exists()
         ):
             return
@@ -1471,7 +1475,7 @@ class AbstractBatchUpgradeOperation(
         )
 
     @classmethod
-    def cancel_for_disabled_organization(cls, sender, instance, **kwargs):
+    def abort_for_disabled_organization(cls, sender, instance, **kwargs):
         Organization = swapper.load_model("openwisp_users", "Organization")
         if not Organization.objects.filter(pk=instance.pk, is_active=False).exists():
             return
@@ -1483,9 +1487,9 @@ class AbstractBatchUpgradeOperation(
             with transaction.atomic():
                 updated = cls.objects.filter(
                     pk=batch.pk, status__in=("idle", "scheduled")
-                ).update(status="cancelled", modified=timezone.now())
+                ).update(status="aborted", modified=timezone.now())
                 if updated:
-                    batch.status = "cancelled"
+                    batch.status = "aborted"
                     batch.save(update_fields=["status", "modified"])
 
     def reschedule(self, **fields):
@@ -1539,12 +1543,12 @@ class AbstractBatchUpgradeOperation(
                     batch.organization_id
                     and not batch.build.category.organization.is_active
                 ):
-                    # Disabling the organization cancels its scheduled work, even
+                    # Disabling the organization aborts its scheduled work, even
                     # before its devices are asynchronously deactivated.
-                    batch.status = "cancelled"
+                    batch.status = "aborted"
                     batch.save(update_fields=["status", "modified"])
                     logger.info(
-                        "Cancelled scheduled mass upgrade %s: organization %s is disabled.",
+                        "Aborted scheduled mass upgrade %s: organization %s is disabled.",
                         batch.pk,
                         batch.organization_id,
                     )
@@ -1868,7 +1872,7 @@ class AbstractUpgradeOperation(
                 self.save()
 
     def _save_worker_update(self, fields):
-        # A stale worker must not restore a cancellation or erase its log.
+        # A stale worker must not restore a stopped operation or erase its log.
         with transaction.atomic():
             values = {field: getattr(self, field) for field in fields}
             values["modified"] = timezone.now()
@@ -1881,8 +1885,15 @@ class AbstractUpgradeOperation(
             self.save(update_fields=[*fields, "modified"])
             return True
 
-    def cancel(self, reason=None):
+    def cancel(self):
         """Cancels the upgrade operation if conditions are met, atomically."""
+        self._stop("cancelled", _("Upgrade operation has been cancelled by user"))
+
+    def abort(self, reason):
+        """Stop an upgrade before flashing because a prerequisite is not met."""
+        self._stop("aborted", reason)
+
+    def _stop(self, status, reason):
         with transaction.atomic():
             # Always lock the batch before its child.
             # Reversing this order can deadlock cancellation against completion.
@@ -1900,7 +1911,7 @@ class AbstractUpgradeOperation(
                 pk=self.pk,
                 status__in=self.CANCELLABLE_STATUS,
                 progress__lt=UpgradeProgress.CANCELLATION_THRESHOLD,
-            ).update(status="cancelled", next_retry_at=None)
+            ).update(status=status, next_retry_at=None)
             if not updated:
                 # The cancellation did not succeed, check why
                 self.refresh_from_db(fields=["status", "progress"])
@@ -1922,10 +1933,10 @@ class AbstractUpgradeOperation(
             # 2. get any log ling which may have been written
             #    concurrently in background workers, so we avoid overwriting
             self.refresh_from_db()
-            self.log_line(reason or _("Upgrade operation has been cancelled by user"))
+            self.log_line(reason)
 
     @classmethod
-    def cancel_for_disabled_organization(cls, sender, instance, **kwargs):
+    def abort_for_disabled_organization(cls, sender, instance, **kwargs):
         Organization = swapper.load_model("openwisp_users", "Organization")
         if not Organization.objects.filter(pk=instance.pk, is_active=False).exists():
             return
@@ -1936,7 +1947,7 @@ class AbstractUpgradeOperation(
         )
         for operation in operations.iterator():
             try:
-                operation.cancel(reason=_("Organization disabled"))
+                operation.abort(_("Organization disabled"))
             except (cls.DoesNotExist, ValueError):
                 # The worker may have finished or started flashing meanwhile.
                 continue

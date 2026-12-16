@@ -302,7 +302,7 @@ class TestBatchCompletionNotification(TestUpgraderMixin, TransactionTestCase):
     def test_notifies_noncancelled_completion(self, mocked_notify):
         cases = [
             (True, "success", "success", 1),
-            (True, "aborted", "failed", 1),
+            (True, "aborted", "aborted", 1),
             (True, "cancelled", "cancelled", 0),
             (False, "success", "success", 1),
         ]

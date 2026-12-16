@@ -212,14 +212,16 @@ class OpenWrt(object):
 
     def _check_cancellation(self):
         """
-        Check if the upgrade operation has been cancelled.
+        Check if the upgrade operation has been stopped.
         """
         self.upgrade_operation.refresh_from_db()
-        if self.upgrade_operation.status == "cancelled":
+        if self.upgrade_operation.status in ("cancelled", "aborted"):
             if self._non_critical_services_stopped:
                 self.log(_("Restarting non-critical services..."))
                 self._start_non_critical_services()
             self.disconnect()
+            if self.upgrade_operation.status == "aborted":
+                raise UpgradeAborted("Upgrade aborted")
             raise UpgradeCancelled("Upgrade cancelled by user")
 
     def _test_connection(self):
