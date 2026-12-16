@@ -924,6 +924,38 @@ class TestCategoryViews(TestAPIUpgraderMixin, TestCase):
             )
             self.assertEqual(response.status_code, 403)
 
+        with self.subTest("Organization is required on creation"):
+            response = self.client.post(list_view_path, {"name": "New category"})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "required")
+            self.assertEqual(Category.objects.count(), 1)
+
+        with self.subTest("Organization is required on full update"):
+            owned_category = self._create_category(name="Owned category")
+            url = reverse("upgrader:api_category_detail", args=[owned_category.pk])
+            response = self.client.put(
+                url, {"name": "Updated category"}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "required")
+            self.assertEqual(
+                Category.objects.get(pk=owned_category.pk).organization_id,
+                owned_category.organization_id,
+            )
+
+        with self.subTest("Organization cannot be cleared on partial update"):
+            self._login()
+            owned_category = self._create_category(name="Another owned category")
+            organization_id = owned_category.organization_id
+            url = reverse("upgrader:api_category_detail", args=[owned_category.pk])
+            response = self.client.patch(
+                url, {"organization": None}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "null")
+            owned_category.refresh_from_db()
+            self.assertEqual(owned_category.organization_id, organization_id)
+
     def test_category_list(self):
         self._create_category()
         self._create_category(name="New category")
@@ -1036,6 +1068,27 @@ class TestCategoryViews(TestAPIUpgraderMixin, TestCase):
         r = self.client.delete(url)
         self.assertEqual(r.status_code, 204)
         self.assertEqual(Category.objects.count(), 0)
+
+    def test_category_update_cannot_share_owned_build(self):
+        category = self._create_category()
+        build = self._create_build(category=category)
+        other_org = self._create_org(name="Other", slug="other")
+        self._create_administrator(
+            organizations=[other_org], username="other", email="other@example.com"
+        )
+        build_url = reverse("upgrader:api_build_detail", args=[build.pk])
+        self._login("other")
+        self.assertEqual(self.client.get(build_url).status_code, 404)
+        self._login()
+        category_url = reverse("upgrader:api_category_detail", args=[category.pk])
+        response = self.client.put(
+            category_url, {"name": "Renamed"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        category.refresh_from_db()
+        self.assertEqual(category.organization_id, self.org.pk)
+        self._login("other")
+        self.assertEqual(self.client.get(build_url).status_code, 404)
 
 
 class TestBatchUpgradeOperationViews(TestAPIUpgraderMixin, TestCase):
