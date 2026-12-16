@@ -2703,3 +2703,23 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(operation.status, "success")
         batch.refresh_from_db()
         self.assertEqual(batch.status, "aborted")
+
+    def test_abort_before_reflashing_does_not_start_process(self):
+        device_firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=device_firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        update_progress = operation.update_progress
+
+        def abort_before_progress(progress):
+            UpgradeOperation.objects.filter(pk=operation.pk).update(status="aborted")
+            update_progress(progress)
+
+        with mock.patch.object(
+            operation, "update_progress", side_effect=abort_before_progress
+        ), mock.patch(
+            "openwisp_firmware_upgrader.upgraders.openwrt.Process",
+            side_effect=AssertionError("Flashing process must not start"),
+        ) as process:
+            with self.assertRaises(UpgradeAborted):
+                upgrader._reflash("/tmp/firmware")
+        process.assert_not_called()

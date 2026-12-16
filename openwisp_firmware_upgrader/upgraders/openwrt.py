@@ -449,6 +449,8 @@ class OpenWrt(object):
         self.disconnect()
         self.log(_("Upgrade operation in progress..."), save=False)
         self.upgrade_operation.update_progress(UpgradeProgress.REFLASHING)
+        # A concurrent abort can prevent the progress write; do not flash then.
+        self._check_cancellation()
 
         failure_queue = Queue()
         subprocess = Process(
