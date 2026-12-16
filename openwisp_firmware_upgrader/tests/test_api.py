@@ -944,6 +944,7 @@ class TestCategoryViews(TestAPIUpgraderMixin, TestCase):
             )
 
         with self.subTest("Organization cannot be cleared on partial update"):
+            self._login()
             owned_category = self._create_category(name="Another owned category")
             organization_id = owned_category.organization_id
             url = reverse("upgrader:api_category_detail", args=[owned_category.pk])
