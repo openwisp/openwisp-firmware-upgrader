@@ -20,6 +20,7 @@ setup(
     zip_safe=False,
     install_requires=[
         "openwisp-controller~=1.3.0",
+        "openwisp-users~=1.3.4",
         "django-private-storage~=3.1.3",
     ],
     classifiers=[
