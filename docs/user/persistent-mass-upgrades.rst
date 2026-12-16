@@ -108,8 +108,9 @@ long-running or completed mass upgrades:
   and an image rejected by the pre-flash validation is ``aborted``;
   neither of those outcomes triggers this notification.
 - a **completion** notification fires when a mass upgrade with device
-  operations succeeds, fails, or is aborted. User-initiated cancellations
-  are not notified. This applies whether or not the upgrade is persistent.
+  operations succeeds or fails. Aborted mass upgrades are reported even if
+  no device upgrade was started. User-initiated cancellations are not
+  notified. This applies whether or not the upgrade is persistent.
 
 .. image:: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/persistent-upgrades/notifications.png
     :target: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/persistent-upgrades/notifications.png

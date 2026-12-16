@@ -973,7 +973,8 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
             organization.pk,
         )
         dispatch.assert_not_called()
-        notify.assert_not_called()
+        notify.assert_called_once()
+        self.assertIn("organization was disabled", notify.call_args.kwargs["message"])
 
     @mock.patch(_upgrade_dispatch)
     def test_immediate_batch_rechecks_disabled_target_organization(self, dispatch):
@@ -998,7 +999,8 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertFalse(batch.upgradeoperation_set.exists())
         dispatch.assert_not_called()
 
-    def test_disabling_organization_aborts_waiting_batches(self):
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_disabling_organization_aborts_waiting_batches(self, notify):
         build = self._create_build()
         organization = build.category.organization
         scheduled = self._create_scheduled_batch(build=build)
@@ -1049,5 +1051,12 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(scheduled.status, "aborted")
         self.assertEqual(queued.status, "aborted")
         self.assertEqual(operation.status, "aborted")
+        self.assertIn(
+            "Upgrade aborted because the organization has been disabled.",
+            operation.log,
+        )
         self.assertEqual(flashing.status, "in-progress")
         self.assertEqual(other.status, "scheduled")
+        self.assertEqual(notify.call_count, 2)
+        for call in notify.call_args_list:
+            self.assertIn("organization was disabled", call.kwargs["message"])

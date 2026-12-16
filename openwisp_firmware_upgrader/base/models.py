@@ -1291,9 +1291,9 @@ class AbstractBatchUpgradeOperation(
 
         Status determination rules:
         - 'in-progress': If any operation is still in progress or pending
-        - 'aborted': If all operations were aborted
+        - 'aborted': If completed and any operation was aborted
         - 'cancelled': If completed and any operation was cancelled
-        - 'failed': If completed and any operation failed or aborted
+        - 'failed': If completed and any operation failed
         - 'success': If all operations completed successfully
         - Otherwise: Maintain current status
         """
@@ -1301,9 +1301,9 @@ class AbstractBatchUpgradeOperation(
         # Determine overall batch status based on individual operation statuses
         if stats["in_progress"] > 0 or stats["pending"] > 0:
             new_status = "in-progress"
-        elif stats["aborted"] == stats["total_operations"] and stats["aborted"] > 0:
+        elif stats["aborted"] > 0:
             new_status = "aborted"
-        elif stats["failed"] > 0 or stats["aborted"] > 0:
+        elif stats["failed"] > 0:
             new_status = "failed"
         elif stats["cancelled"] > 0:
             new_status = "cancelled"
@@ -1384,7 +1384,10 @@ class AbstractBatchUpgradeOperation(
         if (
             created
             or instance.status not in ("success", "failed", "aborted")
-            or not instance.upgradeoperation_set.exists()
+            or (
+                instance.status != "aborted"
+                and not instance.upgradeoperation_set.exists()
+            )
         ):
             return
         if getattr(instance, "_previous_status", None) == instance.status:
@@ -1393,6 +1396,19 @@ class AbstractBatchUpgradeOperation(
             "batch": instance,
             "status": instance.get_status_display(),
         }
+        if instance.status == "aborted":
+            organization = instance.build.category.organization
+            disabled_organization = (
+                organization is not None and not organization.is_active
+            ) or instance.upgradeoperation_set.filter(
+                status="aborted", device__organization__is_active=False
+            ).exists()
+            if disabled_organization:
+                description += " " + _("An organization was disabled.")
+            if instance.upgradeoperation_set.filter(status="success").exists():
+                description += " " + _(
+                    "Some device upgrades completed before the mass upgrade stopped."
+                )
         transaction.on_commit(
             partial(
                 notify.send,
@@ -1947,7 +1963,9 @@ class AbstractUpgradeOperation(
         )
         for operation in operations.iterator():
             try:
-                operation.abort(_("Organization disabled"))
+                operation.abort(
+                    _("Upgrade aborted because the organization has been disabled.")
+                )
             except (cls.DoesNotExist, ValueError):
                 # The worker may have finished or started flashing meanwhile.
                 continue

@@ -2630,7 +2630,10 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         connection.disconnect.assert_called_once()
         operation.refresh_from_db()
         self.assertEqual(operation.status, "aborted")
-        self.assertIn("Organization disabled", operation.log)
+        self.assertIn(
+            "Upgrade aborted because the organization has been disabled.",
+            operation.log,
+        )
 
     def test_batch_with_only_aborted_operations_is_aborted(self):
         device_firmware = self._create_device_firmware()
@@ -2645,3 +2648,28 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         )
         batch.refresh_from_db()
         self.assertEqual(batch.status, "aborted")
+
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_batch_with_successful_and_aborted_operations_is_aborted(self, notify):
+        env = self._create_upgrade_env()
+        batch = self._create_batch_upgrade_operation(
+            build=env["build2"], status="in-progress"
+        )
+        successful = UpgradeOperation.objects.create(
+            device=env["d1"], image=env["image2a"], batch=batch
+        )
+        aborted = UpgradeOperation.objects.create(
+            device=env["d2"], image=env["image2b"], batch=batch
+        )
+        successful.status = "success"
+        successful.save()
+        organization = env["d2"].organization
+        organization.is_active = False
+        organization.save(update_fields=["is_active"])
+        aborted.refresh_from_db()
+        batch.refresh_from_db()
+        self.assertEqual(aborted.status, "aborted")
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(notify.call_count, 1)
+        self.assertIn("organization was disabled", notify.call_args.kwargs["message"])
+        self.assertIn("upgrades completed", notify.call_args.kwargs["message"])

@@ -106,7 +106,8 @@ Aborted
 
 **Description**: The upgrade operation was stopped due to prerequisites
 not being met. The system determined it was unsafe or impossible to
-proceed with the upgrade.
+proceed with the upgrade. This status is also used when the device's
+organization is disabled.
 
 **Common causes:**
 
@@ -262,4 +263,6 @@ started flashing is allowed to finish because stopping it could damage the
 device.
 
 Mass upgrades using a shared build can continue for devices in active
-organizations. Devices in disabled organizations are skipped.
+organizations. Devices in disabled organizations are skipped. If a mass
+upgrade has both successful and aborted device upgrades, the mass upgrade
+is marked ``aborted`` after the remaining upgrades finish.
