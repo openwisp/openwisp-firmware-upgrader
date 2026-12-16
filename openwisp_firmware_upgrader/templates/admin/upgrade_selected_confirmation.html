@@ -49,9 +49,9 @@
     <p class="errornote">
       {% blocktrans trimmed %}
         The following devices have no enabled credentials with a
-        supported update strategy and will be skipped. Assign or enable
-        credentials with a supported update strategy to include them in
-        future upgrades.
+        supported update strategy. Credentials are checked again when the
+        upgrade starts: devices still without them at that time will be
+        skipped.
       {% endblocktrans %}
     </p>
     <ul>

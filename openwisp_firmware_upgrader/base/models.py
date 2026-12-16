@@ -58,6 +58,7 @@ from ..utils import (
     get_upgrader_class_for_device,
     get_upgrader_class_from_device_connection,
     get_upgrader_schema_for_device,
+    get_working_upgrade_connection,
 )
 
 logger = logging.getLogger(__name__)
@@ -1106,7 +1107,7 @@ class AbstractBatchUpgradeOperation(
         existing related DeviceFirmware
         """
         device_firmwares = self.build._find_related_device_firmwares(
-            group=self.group, location=self.location
+            select_devices=True, group=self.group, location=self.location
         ).filter(device_id__in=get_upgrade_connections().values("device_id"))
         created = 0
         for device_fw in device_firmwares:
@@ -1268,7 +1269,7 @@ class AbstractBatchUpgradeOperation(
         return self._get_upgrader_schema()
 
     def _get_upgrader_class(self, related_device_fw=None, firmwareless_devices=None):
-        if self.upgrade_operations:
+        if self.upgrade_operations.exists():
             candidates = [(self.upgrade_operations, "device_id")]
         else:
             if related_device_fw is None:
@@ -1286,14 +1287,14 @@ class AbstractBatchUpgradeOperation(
             ]
         connections = get_upgrade_connections()
         for queryset, field in candidates:
-            eligible = queryset.filter(
-                **{f"{field}__in": connections.values("device_id")}
+            # not a sliced subquery: MySQL rejects LIMIT inside IN (...)
+            device_id = (
+                queryset.filter(**{f"{field}__in": connections.values("device_id")})
+                .values_list(field, flat=True)
+                .first()
             )
-            # a subquery keeps the candidate order without an extra query
-            device_conn = connections.filter(
-                device_id__in=eligible.values(field)[:1]
-            ).first()
-            if device_conn:
+            if device_id:
+                device_conn = connections.filter(device_id=device_id).first()
                 return get_upgrader_class_from_device_connection(device_conn)
 
     def _get_upgrader_schema(self, related_device_fw=None, firmwareless_devices=None):
@@ -2132,9 +2133,8 @@ class AbstractUpgradeOperation(
             )
             self._commit_result()
             return
-        DeviceConnection = swapper.load_model("connection", "DeviceConnection")
         try:
-            conn = DeviceConnection.get_working_connection(self.device)
+            conn = get_working_upgrade_connection(self.device)
         except NoWorkingDeviceConnectionError as error:
             if error.connection is None:
                 # a device with no usable connection can never be upgraded here
@@ -2153,7 +2153,8 @@ class AbstractUpgradeOperation(
                 "Failed to connect with {device} using {credentials}."
                 " Error: {failure_reason}"
             )
-            for conn in self.device.deviceconnection_set.select_related("credentials"):
+            tried = get_upgrade_connections().filter(device=self.device)
+            for conn in tried.select_related("credentials"):
                 self.log_line(
                     log_template.format(
                         device=self.device.name,

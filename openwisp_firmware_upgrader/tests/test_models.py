@@ -9,7 +9,9 @@ from unittest.mock import MagicMock, patch
 import swapper
 from celery.exceptions import Retry
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import connection
 from django.test import TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from openwisp_controller.connection import settings as conn_settings
@@ -40,6 +42,7 @@ Credentials = swapper.load_model("connection", "Credentials")
 Device = swapper.load_model("config", "Device")
 Location = swapper.load_model("geo", "Location")
 DeviceLocation = swapper.load_model("geo", "DeviceLocation")
+_working_conn = "openwisp_firmware_upgrader.base.models.get_working_upgrade_connection"
 
 
 class TestModels(TestUpgraderMixin, TestCase):
@@ -358,7 +361,7 @@ class TestModels(TestUpgraderMixin, TestCase):
         operation.full_clean()
         operation.save()
         device_fw.device.deactivate()
-        with mock.patch.object(DeviceConnection, "get_working_connection") as mocked:
+        with mock.patch(_working_conn) as mocked:
             operation.upgrade()
         mocked.assert_not_called()
         operation.refresh_from_db()
@@ -1334,9 +1337,8 @@ class TestModels(TestUpgraderMixin, TestCase):
         op = self._create_upgrade_operation(is_persistent=True)
         UpgradeOperation.objects.filter(pk=op.pk).update(claimed_at=timezone.now())
         op.refresh_from_db()
-        with mock.patch.object(
-            DeviceConnection,
-            "get_working_connection",
+        with mock.patch(
+            _working_conn,
             side_effect=NoWorkingDeviceConnectionError(connection=None),
         ):
             op.upgrade(recoverable=False)
@@ -1351,9 +1353,8 @@ class TestModels(TestUpgraderMixin, TestCase):
         stale = timezone.now() - timedelta(hours=2)
         UpgradeOperation.objects.filter(pk=op.pk).update(claimed_at=stale)
         op.refresh_from_db()
-        with mock.patch.object(
-            DeviceConnection,
-            "get_working_connection",
+        with mock.patch(
+            _working_conn,
             side_effect=NoWorkingDeviceConnectionError(connection=None),
         ), self.assertRaises(RecoverableFailure):
             op.upgrade(recoverable=True)
@@ -1370,9 +1371,8 @@ class TestModels(TestUpgraderMixin, TestCase):
             concurrent_op = UpgradeOperation.objects.get(pk=op.pk)
             concurrent_op.cancel()
 
-        with mock.patch.object(
-            DeviceConnection,
-            "get_working_connection",
+        with mock.patch(
+            _working_conn,
             side_effect=NoWorkingDeviceConnectionError(connection=None),
         ), mock.patch.object(
             op,
@@ -1386,9 +1386,8 @@ class TestModels(TestUpgraderMixin, TestCase):
 
     def test_nonpersistent_operation_aborts_without_connection(self):
         op = self._create_upgrade_operation(is_persistent=False)
-        with mock.patch.object(
-            DeviceConnection,
-            "get_working_connection",
+        with mock.patch(
+            _working_conn,
             side_effect=NoWorkingDeviceConnectionError(connection=None),
         ):
             op.upgrade(recoverable=False)
@@ -1474,9 +1473,8 @@ class TestModels(TestUpgraderMixin, TestCase):
             batch=batch,
             status="in-progress",
         )
-        with mock.patch.object(
-            DeviceConnection,
-            "get_working_connection",
+        with mock.patch(
+            _working_conn,
             return_value=mock.MagicMock(),
         ):
             new_op.upgrade()
@@ -1758,26 +1756,103 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
             ):
                 batch.validate_upgrade_options()
 
+    @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
+    def test_upgrade_skips_disabled_connections(self, dispatch):
+        env = self._create_upgrade_env()
+        env["d1"].deviceconnection_set.update(enabled=False)
+        for firmwareless in (False, True):
+            with self.subTest(firmwareless=firmwareless):
+                UpgradeOperation.objects.all().delete()
+                BatchUpgradeOperation.objects.all().delete()
+                if firmwareless:
+                    DeviceFirmware.objects.all().delete()
+                env["build2"].batch_upgrade(firmwareless=firmwareless)
+                self.assertEqual(
+                    list(UpgradeOperation.objects.values_list("device", flat=True)),
+                    [env["d2"].pk],
+                    "only the device with an enabled connection must be queued",
+                )
+
+    @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
+    def test_batch_skips_snmp_only_connection(self, dispatch):
+        env = self._create_upgrade_env()
+        credentials = self._create_credentials(
+            name="SNMP",
+            organization=env["d1"].organization,
+            connector=conn_settings.CONNECTORS[1][0],
+            params={"community": "public", "agent": "127.0.0.1", "port": 161},
+        )
+        env["d1"].deviceconnection_set.all().delete()
+        self._create_device_connection(device=env["d1"], credentials=credentials)
+        env["build2"].batch_upgrade(firmwareless=False, is_persistent=False)
+        self.assertEqual(
+            list(UpgradeOperation.objects.values_list("device", flat=True)),
+            [env["d2"].pk],
+            "the worker upgrades only over SSH: SNMP-only devices must be skipped",
+        )
+
+    def test_batch_upgrader_class_avoids_sliced_subquery(self):
+        env = self._create_upgrade_env()
+        batch = BatchUpgradeOperation(build=env["build2"])
+        with CaptureQueriesContext(connection) as queries:
+            self.assertIsNotNone(batch.upgrader_class)
+        for query in queries.captured_queries:
+            self.assertNotRegex(
+                query["sql"],
+                r"IN \(SELECT.*LIMIT \d+\)",
+                "MySQL rejects LIMIT inside an IN subquery",
+            )
+
+    def test_connection_failure_logs_only_tried_connections(self):
+        device_fw = self._create_device_firmware()
+        device = device_fw.device
+        snmp = self._create_credentials(
+            name="SNMP",
+            organization=device.organization,
+            connector=conn_settings.CONNECTORS[1][0],
+            params={"community": "public", "agent": "127.0.0.1", "port": 161},
+        )
+        self._create_device_connection(device=device, credentials=snmp)
+        operation = self._create_upgrade_operation(
+            device_fw=device_fw, status="in-progress"
+        )
+        with mock.patch(self._mock_connect, return_value=False):
+            operation.upgrade(recoverable=False)
+        operation.refresh_from_db()
+        self.assertIn("Failed to connect with", operation.log)
+        self.assertNotIn(
+            "using SNMP",
+            operation.log,
+            "connections the worker never tried must not be logged as failed",
+        )
+
     @mock.patch(_mock_updrade, return_value=True)
-    def test_upgrade_skips_disabled_connections(self, *args):
-        with mock.patch(self._mock_connect, return_value=True):
-            env = self._create_upgrade_env()
-            env["d1"].deviceconnection_set.update(enabled=False)
-            with self.subTest("related devices"):
-                env["build2"].batch_upgrade(firmwareless=False)
-                self.assertEqual(
-                    list(UpgradeOperation.objects.values_list("device", flat=True)),
-                    [env["d2"].pk],
-                )
-            UpgradeOperation.objects.all().delete()
-            BatchUpgradeOperation.objects.all().delete()
-            DeviceFirmware.objects.all().delete()
-            with self.subTest("firmwareless devices"):
-                env["build2"].batch_upgrade(firmwareless=True)
-                self.assertEqual(
-                    list(UpgradeOperation.objects.values_list("device", flat=True)),
-                    [env["d2"].pk],
-                )
+    def test_multiple_connections_bypass_batch_skip(self, flash):
+        env = self._create_upgrade_env()
+        DeviceConnection.objects.filter(device=env["d2"]).delete()
+        supported = DeviceConnection.objects.get(device=env["d1"])
+        unsupported = self._create_device_connection(device=env["d1"])
+        supported.is_working = False
+        supported.save()
+        unsupported.update_strategy = conn_settings.DEFAULT_UPDATE_STRATEGIES[1][0]
+        unsupported.is_working = True
+        unsupported.save()
+        mapping = {
+            supported.update_strategy: app_settings.UPGRADERS_MAP[
+                supported.update_strategy
+            ]
+        }
+        with mock.patch.object(app_settings, "UPGRADERS_MAP", mapping), mock.patch(
+            self._mock_connect, return_value=True
+        ):
+            env["build2"].batch_upgrade(firmwareless=False, is_persistent=False)
+        operation = UpgradeOperation.objects.get(device=env["d1"])
+        self.assertEqual(
+            operation.status,
+            "success",
+            "the worker must use the connection with a supported strategy",
+        )
+        flash.assert_called_once()
 
     @mock.patch("openwisp_notifications.signals.notify.send")
     @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")

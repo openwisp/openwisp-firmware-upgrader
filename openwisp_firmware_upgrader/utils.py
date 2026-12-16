@@ -8,9 +8,12 @@ from django.utils import timezone
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext_lazy as _
 
+from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
+
 from . import settings as app_settings
 
 logger = logging.getLogger(__name__)
+SSH_CONNECTOR = "openwisp_controller.connection.connectors.ssh.Ssh"
 
 
 def reinterpret_in_timezone(dt, tz_name):
@@ -50,13 +53,34 @@ def get_upgrader_schema_for_device(device):
 
 def get_upgrade_connections():
     """
-    Returns the enabled DeviceConnection objects whose update strategy
+    Returns the enabled SSH DeviceConnection objects whose update strategy
     has an upgrader configured in "UPGRADERS_MAP".
     """
     DeviceConnection = swapper.load_model("connection", "DeviceConnection")
     return DeviceConnection.objects.filter(
-        enabled=True, update_strategy__in=list(app_settings.UPGRADERS_MAP)
+        enabled=True,
+        update_strategy__in=list(app_settings.UPGRADERS_MAP),
+        # upgraders flash the image over SSH
+        credentials__connector=SSH_CONNECTOR,
     )
+
+
+def get_working_upgrade_connection(device):
+    """
+    Like ``DeviceConnection.get_working_connection``, but only tries
+    the connections returned by ``get_upgrade_connections``.
+    """
+    device_conn = None
+    qs = (
+        get_upgrade_connections()
+        .filter(device=device)
+        .select_related("device", "credentials")
+        .order_by("-is_working")
+    )
+    for device_conn in qs.iterator():
+        if device_conn.connect():
+            return device_conn
+    raise NoWorkingDeviceConnectionError(connection=device_conn)
 
 
 def get_upgrader_class_for_device(device):

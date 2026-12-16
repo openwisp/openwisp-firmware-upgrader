@@ -11,6 +11,7 @@ from django.conf import settings
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.db import transaction
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -172,7 +173,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_related(self):
         self._login()
         env = self._create_upgrade_env()
-        with self.assertNumQueries(17):
+        with self.assertNumQueries(18):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -186,7 +187,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_firmwareless(self):
         self._login()
         env = self._create_upgrade_env(device_firmware=False)
-        with self.assertNumQueries(16):
+        with self.assertNumQueries(17):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -273,29 +274,34 @@ class TestAdmin(BaseTestAdmin, TestCase):
         env = self._create_upgrade_env()
         for case, changes in (
             ("disabled", {"enabled": False}),
-            ("unmapped", {"enabled": True, "update_strategy": "unmapped.Connector"}),
+            ("unmapped", {"update_strategy": "unmapped.Connector"}),
             ("deleted", None),
         ):
-            if changes:
-                DeviceConnection.objects.update(**changes)
-            else:
-                DeviceConnection.objects.all().delete()
-            for button in ("upgrade_all", "upgrade_related"):
-                with self.subTest(case=case, button=button):
-                    r = self._post_confirmation(
-                        env["build2"],
-                        upgrade_options='{"c": true}',
-                        **{button: button},
-                    )
-                    self.assertEqual(r.status_code, 200)
-                    self.assertContains(r, "none of the matching devices")
-                    self.assertNotContains(r, "already updated")
-                    self.assertContains(r, "no enabled credentials with a supported")
-                    for device in (env["d1"], env["d2"]):
-                        self.assertContains(r, self._device_url(device))
-                    self.assertNotContains(r, 'name="upgrade_all"')
-                    self.assertNotContains(r, 'name="upgrade_related"')
-                    self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+            # roll back each case so connections never leak between cases
+            with transaction.atomic():
+                if changes:
+                    DeviceConnection.objects.update(**changes)
+                else:
+                    DeviceConnection.objects.all().delete()
+                for button in ("upgrade_all", "upgrade_related"):
+                    with self.subTest(case=case, button=button):
+                        r = self._post_confirmation(
+                            env["build2"],
+                            upgrade_options='{"c": true}',
+                            **{button: button},
+                        )
+                        self.assertEqual(r.status_code, 200)
+                        self.assertContains(r, "none of the matching devices")
+                        self.assertNotContains(r, "already updated")
+                        self.assertContains(
+                            r, "no enabled credentials with a supported"
+                        )
+                        for device in (env["d1"], env["d2"]):
+                            self.assertContains(r, self._device_url(device))
+                        self.assertNotContains(r, 'name="upgrade_all"')
+                        self.assertNotContains(r, 'name="upgrade_related"')
+                        self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+                transaction.set_rollback(True)
 
     def test_view_device_administrator(self):
         device_fw = self._create_device_firmware()
@@ -2791,7 +2797,7 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 f"admin:{self.app_label}_batchupgradeoperation_change", args=[batch.pk]
             )
             with self.subTest("Test search + status filter"):
-                with self.assertNumQueries(21):
+                with self.assertNumQueries(22):
                     response = self.client.get(url + "?q=unique-test&status=success")
                 self.assertEqual(response.status_code, 200)
                 self.assertContains(response, "unique-test-device")

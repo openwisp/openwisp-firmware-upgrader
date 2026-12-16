@@ -397,9 +397,8 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
     @patch.object(OpenWrt, "RECONNECT_RETRY_DELAY", 0)
     @patch.object(upgrade_firmware, "max_retries", 1)
     @patch.object(OpenWrt, "exec_command", side_effect=mocked_exec_upgrade_success)
-    @patch.object(
-        DeviceConnection,
-        "get_working_connection",
+    @patch(
+        "openwisp_firmware_upgrader.base.models.get_working_upgrade_connection",
         side_effect=NoWorkingDeviceConnectionError(connection=DeviceConnection()),
     )
     def test_connection_failure(self, get_working_connection, exec_command, putfo):

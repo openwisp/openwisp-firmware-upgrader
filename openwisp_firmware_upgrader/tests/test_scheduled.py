@@ -842,6 +842,23 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(publish.call_count, 3)
         self.assertEqual(operations.count(), 3)
 
+    @mock.patch(_upgrade_dispatch)
+    def test_scheduled_rechecks_credentials_at_launch(self, dispatch):
+        env = self._create_upgrade_env()
+        env["d1"].deviceconnection_set.update(enabled=False)
+        batch = env["build2"].batch_upgrade(
+            firmwareless=False,
+            scheduled_at=timezone.now() + timedelta(days=1),
+            initiated_by=self._create_admin(),
+        )
+        env["d1"].deviceconnection_set.update(enabled=True)
+        with time_travel(batch.scheduled_at + timedelta(seconds=1)):
+            tasks.execute_scheduled_upgrades.run()
+        self.assertTrue(
+            batch.upgradeoperation_set.filter(device=env["d1"]).exists(),
+            "credentials enabled before launch must make the device eligible",
+        )
+
     @mock.patch(_upgrade_dispatch, side_effect=OperationalError("broker unavailable"))
     def test_standalone_dispatch_propagates_broker_failure(self, publish):
         device_firmware = self._create_device_firmware()
