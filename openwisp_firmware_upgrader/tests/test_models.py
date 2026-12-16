@@ -1690,7 +1690,8 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
     def test_upgrade_related_devices_query_count(self, _mocked_delay):
         env = self._create_upgrade_env()
         batch = BatchUpgradeOperation.objects.create(build=env["build2"])
-        with self.assertNumQueries(54):
+        # Each target is reloaded and locked with its organization before launch.
+        with self.assertNumQueries(56):
             batch.upgrade(firmwareless=False)
         self.assertEqual(batch.upgradeoperation_set.count(), 2)
 
@@ -1698,7 +1699,8 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
     def test_upgrade_firmwareless_devices_query_count(self, _mocked_delay):
         env = self._create_upgrade_env(device_firmware=False)
         batch = BatchUpgradeOperation.objects.create(build=env["build2"])
-        with self.assertNumQueries(54):
+        # Each target is reloaded and locked with its organization before launch.
+        with self.assertNumQueries(56):
             batch.upgrade(firmwareless=True)
         self.assertEqual(batch.upgradeoperation_set.count(), 2)
 

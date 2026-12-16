@@ -1134,22 +1134,25 @@ class AbstractBatchUpgradeOperation(
     def _launch_device_firmware(self, device_fw):
         try:
             with transaction.atomic():
+                # Lock the device and organization until the child is committed.
+                # Otherwise a batch can use an active organization cached before
+                # it was disabled and change the firmware assignment afterward.
+                Device = swapper.load_model("config", "Device")
+                try:
+                    device = (
+                        Device.objects.select_related("organization")
+                        .select_for_update()
+                        .get(pk=device_fw.device_id)
+                    )
+                except Device.DoesNotExist:
+                    logger.warning(
+                        "Skipped device %s in mass upgrade %s: device was deleted",
+                        device_fw.device_id,
+                        self,
+                    )
+                    return False
+                device_fw.device = device
                 if self.scheduled_at is not None:
-                    # Targets can appear after preflight authorization. Lock and
-                    # reload each device so its organization cannot change
-                    # between this check and committing the child operation.
-                    Device = swapper.load_model("config", "Device")
-                    try:
-                        device = Device.objects.select_for_update().get(
-                            pk=device_fw.device_id
-                        )
-                    except Device.DoesNotExist:
-                        logger.warning(
-                            "Skipped device %s in mass upgrade %s: device was deleted",
-                            device_fw.device_id,
-                            self,
-                        )
-                        return False
                     user = self.initiated_by
                     if user is None or not user.is_active:
                         return False
@@ -1157,7 +1160,6 @@ class AbstractBatchUpgradeOperation(
                         str(org_id) for org_id in user.organizations_managed
                     }:
                         return False
-                    device_fw.device = device
                 device_fw.full_clean()
                 device_fw.save(self, upgrade_options=self.upgrade_options)
         except ValidationError as error:

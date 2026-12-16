@@ -976,3 +976,26 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         )
         dispatch.assert_not_called()
         notify.assert_not_called()
+
+    @mock.patch(_upgrade_dispatch)
+    def test_immediate_batch_rechecks_disabled_target_organization(self, dispatch):
+        category = self._create_category(organization=None)
+        env = self._create_upgrade_env(category=category)
+        batch = BatchUpgradeOperation.objects.create(build=env["build2"])
+        device_firmware = env["device_fw1"]
+        original_image_id = device_firmware.image_id
+        self.assertTrue(device_firmware.device.organization.is_active)
+        Organization.objects.filter(pk=device_firmware.device.organization_id).update(
+            is_active=False
+        )
+        device_firmware.image = env["image2a"]
+
+        with mock.patch("openwisp_firmware_upgrader.base.models.logger.warning") as log:
+            launched = batch._launch_device_firmware(device_firmware)
+
+        self.assertFalse(launched)
+        log.assert_called_once()
+        device_firmware.refresh_from_db()
+        self.assertEqual(device_firmware.image_id, original_image_id)
+        self.assertFalse(batch.upgradeoperation_set.exists())
+        dispatch.assert_not_called()

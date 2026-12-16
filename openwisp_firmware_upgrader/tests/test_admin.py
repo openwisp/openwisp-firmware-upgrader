@@ -2997,9 +2997,19 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
         image = self._create_firmware_image(organization=org)
         device_fw = self._create_device_firmware(image=image)
         device = device_fw.device
+        for firmware in (active_device_fw, device_fw):
+            UpgradeOperation.objects.create(
+                device=firmware.device, image=firmware.image
+            )
         org.is_active = False
         org.save(update_fields=["is_active"])
         deviceadmin = DeviceAdmin(model=Device, admin_site=admin.site)
+        request = RequestFactory().get("/")
+        request.user = self._get_admin()
+        for obj in (device, active_device):
+            inlines = deviceadmin.get_inline_instances(request, obj)
+            for inline_class in (DeviceFirmwareInline, DeviceUpgradeOperationInline):
+                self.assertTrue(any(isinstance(i, inline_class) for i in inlines))
         self._test_disabled_org_admin_inline_readonly(
             deviceadmin,
             disabled_obj=device,

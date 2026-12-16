@@ -224,8 +224,8 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                 model=image.boards[0],
                 mac_address="00:11:22:33:77:02",
             )
-            disabled_org.is_active = False
-            disabled_org.save(update_fields=["is_active"])
+            # Cover the interval before the device-deactivation task runs.
+            Organization.objects.filter(pk=disabled_org.pk).update(is_active=False)
             with mock.patch.object(DeviceFirmware, "create_for_device") as create:
                 tasks.create_all_device_firmwares.run(image.pk)
             self.assertNotIn(mock.call(device, image), create.call_args_list)
