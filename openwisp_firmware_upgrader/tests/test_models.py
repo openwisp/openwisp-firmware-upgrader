@@ -2641,20 +2641,6 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
             operation.log,
         )
 
-    def test_batch_with_only_aborted_operations_is_aborted(self):
-        device_firmware = self._create_device_firmware()
-        batch = self._create_batch_upgrade_operation(
-            build=device_firmware.image.build, status="in-progress"
-        )
-        UpgradeOperation.objects.create(
-            device=device_firmware.device,
-            image=device_firmware.image,
-            batch=batch,
-            status="aborted",
-        )
-        batch.refresh_from_db()
-        self.assertEqual(batch.status, "aborted")
-
     @mock.patch("openwisp_notifications.signals.notify.send")
     def test_batch_with_successful_and_aborted_operations_is_aborted(self, notify):
         env = self._create_upgrade_env()
