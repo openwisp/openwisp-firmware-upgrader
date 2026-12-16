@@ -331,7 +331,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         operation.refresh_from_db()
         batch.refresh_from_db()
         self.assertEqual(operation.status, "aborted")
-        self.assertEqual(batch.status, "failed")
+        self.assertEqual(batch.status, "aborted")
         self.assertIn("organization has been disabled", operation.log)
         mocked_upgrade.assert_not_called()
 

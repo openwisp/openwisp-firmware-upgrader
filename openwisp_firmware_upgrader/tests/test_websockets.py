@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from swapper import load_model
 
+from ..utils import UpgradeProgress
 from ..websockets import (
     BatchUpgradeProgressConsumer,
     BatchUpgradeProgressPublisher,
@@ -717,6 +718,7 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
             device=device_fw.device,
             image=device_fw.image,
             status="in-progress",
+            progress=UpgradeProgress.REFLASHING,
         )
         org = await sync_to_async(lambda: device_fw.device.organization)()
         org.is_active = False
@@ -724,10 +726,10 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         communicator = await self._get_upgrade_progress_communicator(
             str(operation.pk), user=self.superuser
         )
-        await sync_to_async(operation.update_progress)(50)
+        await sync_to_async(operation.update_progress)(UpgradeProgress.RECONNECTED)
         response = await asyncio.wait_for(communicator.receive_json_from(), timeout=2)
         self.assertEqual(response["type"], "operation_update")
-        self.assertEqual(response["operation"]["progress"], 50)
+        self.assertEqual(response["operation"]["progress"], UpgradeProgress.RECONNECTED)
         await communicator.disconnect()
 
     async def test_batch_snapshot_counts_pending(self):
