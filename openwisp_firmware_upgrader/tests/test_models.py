@@ -2701,3 +2701,5 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         self.assertTrue(operation._commit_result())
         operation.refresh_from_db()
         self.assertEqual(operation.status, "success")
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")

@@ -1298,6 +1298,10 @@ class AbstractBatchUpgradeOperation(
         - Otherwise: Maintain current status
         """
         stats = self.get_status_stats()
+        # A device may finish flashing after its batch is aborted. Keep the
+        # batch aborted while allowing the device result to be recorded.
+        if self.status == "aborted":
+            return self.status, stats
         # Determine overall batch status based on individual operation statuses
         if stats["in_progress"] > 0 or stats["pending"] > 0:
             new_status = "in-progress"
