@@ -1,5 +1,4 @@
 from django.urls import reverse
-from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from openwisp_users.api.mixins import FilterSerializerByOrgManaged
@@ -24,13 +23,6 @@ class BaseSerializer(FilterSerializerByOrgManaged, ValidatedModelSerializer):
 
 
 class CategorySerializer(BaseSerializer):
-    def validate_organization(self, value):
-        if not value and not self.context.get("request").user.is_superuser:
-            raise serializers.ValidationError(
-                _("Only superusers can create or edit shared categories")
-            )
-        return value
-
     class Meta(BaseMeta):
         model = Category
         fields = "__all__"
