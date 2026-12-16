@@ -3,6 +3,7 @@ import random
 from datetime import timedelta
 from decimal import Decimal
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 
 import jsonschema
@@ -1915,6 +1916,27 @@ class AbstractUpgradeOperation(
         """Stop an upgrade before flashing because a prerequisite is not met."""
         self._stop("aborted", reason)
 
+    def begin_reflash(self):
+        """Record the start of flashing only while the organization is active."""
+        Organization = swapper.load_model("openwisp_users", "Organization")
+        # Serialize the flashing transition with organization disablement.
+        with transaction.atomic():
+            organization = Organization.objects.select_for_update().get(
+                pk=self.device.organization_id
+            )
+            if organization.is_active:
+                self.update_progress(UpgradeProgress.REFLASHING)
+        # Abort after releasing the organization lock: it can also lock the batch.
+        if not organization.is_active:
+            try:
+                self.abort(
+                    _("Upgrade aborted because the organization has been disabled.")
+                )
+            except ValueError:
+                # Another worker may have stopped it before this abort.
+                if self.status not in ("aborted", "cancelled"):
+                    raise
+
     def _stop(self, status, reason):
         with transaction.atomic():
             # Always lock the batch before its child.
@@ -1969,14 +1991,39 @@ class AbstractUpgradeOperation(
             status__in=cls.CANCELLABLE_STATUS,
             progress__lt=UpgradeProgress.CANCELLATION_THRESHOLD,
         )
-        for operation in operations.iterator():
+        operations = operations.order_by("batch_id", "pk")
+        for batch_id, group in groupby(
+            operations.iterator(), key=lambda op: op.batch_id
+        ):
             try:
-                operation.abort(
-                    _("Upgrade aborted because the organization has been disabled.")
-                )
-            except (cls.DoesNotExist, ValueError):
-                # The worker may have finished or started flashing meanwhile.
-                continue
+                for operation in group:
+                    operation._batch_updates_deferred = bool(batch_id)
+                    try:
+                        operation.abort(
+                            _(
+                                "Upgrade aborted because the organization has been disabled."
+                            )
+                        )
+                    except (cls.DoesNotExist, ValueError):
+                        # The worker may have finished or started flashing meanwhile.
+                        continue
+            finally:
+                if batch_id:
+                    batch = (
+                        load_model("BatchUpgradeOperation")
+                        .objects.filter(pk=batch_id)
+                        .first()
+                    )
+                    if batch:
+                        previous_status = batch.status
+                        status = batch.calculate_and_update_status()[0]
+                        if status == previous_status:
+                            # Publish updated counts even if the status did not change.
+                            batch.save(update_fields=["modified"])
+
+    @property
+    def batch_updates_deferred(self):
+        return getattr(self, "_batch_updates_deferred", False)
 
     def _calculate_next_retry(self):
         options = app_settings.PERSISTENT_RETRY_OPTIONS
@@ -2357,7 +2404,11 @@ class AbstractUpgradeOperation(
         super().save(*args, **kwargs)
         # when an operation is completed
         # trigger an update on the batch operation
-        if self.batch and self.status != "in-progress":
+        if (
+            self.batch
+            and self.status != "in-progress"
+            and not self.batch_updates_deferred
+        ):
             self.batch.calculate_and_update_status()
 
     @property

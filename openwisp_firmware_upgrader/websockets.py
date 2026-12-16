@@ -450,7 +450,8 @@ class UpgradeProgressPublisher:
                     instance.retry_count,
                     instance.next_retry_at,
                 )
-                batch_publisher.update_batch_status(instance.batch)
+                if not instance.batch_updates_deferred:
+                    batch_publisher.update_batch_status(instance.batch)
         except (ConnectionError, TimeoutError):
             logger.exception(
                 f"Failed to connect to channel layer for upgrade operation {instance.pk}"

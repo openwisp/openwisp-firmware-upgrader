@@ -2190,10 +2190,16 @@ class TestRealTimeProgress(
         )
         self._prepare_batch(batch)
         publisher = BatchUpgradeProgressPublisher(batch.pk)
-        publisher.publish_batch_status(status="aborted", completed=1, total=1)
-        self._wait_for_realtime_update(
+        publisher.publish_batch_status(status="aborted", completed=0, total=1)
+        fill = self._wait_for_realtime_update(
             EC.presence_of_element_located(
                 (By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.aborted")
+            )
+        )
+        self.assertIn("width: 100%", fill.get_attribute("style"))
+        self.assertFalse(
+            self.web_driver.find_elements(
+                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
             )
         )
         self._assert_no_js_errors()

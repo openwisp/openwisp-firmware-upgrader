@@ -1691,7 +1691,7 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
     def test_upgrade_related_devices_query_count(self, _mocked_delay):
         env = self._create_upgrade_env()
         batch = BatchUpgradeOperation.objects.create(build=env["build2"])
-        # Each target is reloaded and locked with its organization before launch.
+        # Each target and its organization are reloaded before launch.
         with self.assertNumQueries(56):
             batch.upgrade(firmwareless=False)
         self.assertEqual(batch.upgradeoperation_set.count(), 2)
@@ -1700,7 +1700,7 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
     def test_upgrade_firmwareless_devices_query_count(self, _mocked_delay):
         env = self._create_upgrade_env(device_firmware=False)
         batch = BatchUpgradeOperation.objects.create(build=env["build2"])
-        # Each target is reloaded and locked with its organization before launch.
+        # Each target and its organization are reloaded before launch.
         with self.assertNumQueries(56):
             batch.upgrade(firmwareless=True)
         self.assertEqual(batch.upgradeoperation_set.count(), 2)
@@ -2265,8 +2265,9 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         )
         self._create_config(device=active_device)
         self._create_config(device=disabled_org_device)
-        disabled_org.is_active = False
-        disabled_org.save(update_fields=["is_active"])
+        type(disabled_org).objects.filter(pk=disabled_org.pk).update(is_active=False)
+        disabled_org_device.refresh_from_db()
+        self.assertFalse(disabled_org_device.is_deactivated())
 
         with self.subTest("firmwareless target resolution"):
             result = BatchUpgradeOperation.dry_run(build=build)

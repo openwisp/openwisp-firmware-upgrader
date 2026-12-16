@@ -1060,3 +1060,37 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(notify.call_count, 2)
         for call in notify.call_args_list:
             self.assertIn("organization was disabled", call.kwargs["message"])
+
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_disabling_organization_recalculates_each_batch_once(self, notify):
+        build = self._create_build()
+        organization = build.category.organization
+        image = self._create_firmware_image(build=build)
+        batch = BatchUpgradeOperation.objects.create(build=build, status="in-progress")
+        for index in range(3):
+            device = self._create_device(
+                organization=organization,
+                name=f"batch-device-{index}",
+                mac_address=f"00:11:22:33:99:{index:02x}",
+            )
+            UpgradeOperation.objects.create(device=device, image=image, batch=batch)
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+        get_stats = BatchUpgradeOperation.get_status_stats
+        with mock.patch.object(
+            BatchUpgradeOperation,
+            "get_status_stats",
+            autospec=True,
+            side_effect=lambda batch: get_stats(batch),
+        ) as stats, mock.patch(
+            "openwisp_firmware_upgrader.websockets."
+            "BatchUpgradeProgressPublisher.publish_operation_progress"
+        ) as progress:
+            UpgradeOperation.abort_for_disabled_organization(
+                sender=None, instance=organization
+            )
+        self.assertLessEqual(stats.call_count, 2)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(batch.upgradeoperation_set.filter(status="aborted").count(), 3)
+        self.assertEqual(progress.call_count, 3)
+        notify.assert_called_once()
