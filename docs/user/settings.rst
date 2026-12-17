@@ -221,6 +221,23 @@ Kindly read :doc:`automatic-device-firmware-detection` section of this
 documentation to know how *OpenWISP Firmware Upgrader* uses this setting
 in upgrades.
 
+``OPENWISP_FIRMWARE_UPGRADER_OPENWRT_AR71XX_ENABLED``
+-----------------------------------------------------
+
+============ ========
+**type**:    ``bool``
+**default**: ``True``
+============ ========
+
+Since OpenWrt 19.07, the ``ath79`` target replaces the legacy ``ar71xx``
+target, therefore some hardware models have two image types: one for
+OpenWrt 19.07 and earlier (``ar71xx``) and one for OpenWrt 19.07 and later
+(``ath79``).
+
+Set this to ``False`` to remove the ``ar71xx`` image types and to remove
+the ``(OpenWrt 19.07 and later)`` suffix from the labels of the remaining
+image types.
+
 ``OPENWISP_FIRMWARE_UPGRADER_MAX_FILE_SIZE``
 --------------------------------------------
 

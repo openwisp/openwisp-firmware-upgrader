@@ -15,6 +15,7 @@ from django.utils import timezone
 from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
 from openwisp_utils.tests import capture_any_output
 
+from .. import hardware
 from .. import settings as app_settings
 from ..exceptions import (
     ReconnectionFailed,
@@ -224,6 +225,27 @@ class TestModels(TestUpgraderMixin, TestCase):
             self.assertIn("not find boards", str(err))
         else:
             self.fail("ValidationError not raised")
+
+    def test_openwrt_ar71xx_disabled(self):
+        ath79_image = "ath79-generic-tplink_archer-c7-v1-squashfs-sysupgrade.bin"
+        self.assertIn(
+            "ar71xx-generic-archer-c7-v1-squashfs-sysupgrade.bin",
+            hardware.FIRMWARE_IMAGE_MAP,
+        )
+        self.addCleanup(importlib.reload, hardware)
+        self.addCleanup(importlib.reload, app_settings)
+        with override_settings(OPENWISP_FIRMWARE_UPGRADER_OPENWRT_AR71XX_ENABLED=False):
+            importlib.reload(app_settings)
+            importlib.reload(hardware)
+        image_map = hardware.FIRMWARE_IMAGE_MAP
+        self.assertEqual([key for key in image_map if key.startswith("ar71xx-")], [])
+        self.assertEqual(image_map[ath79_image]["label"], "TP-Link Archer C7 v1")
+        self.assertIn(
+            (ath79_image, "TP-Link Archer C7 v1"), hardware.FIRMWARE_IMAGE_TYPE_CHOICES
+        )
+        self.assertEqual(
+            hardware.REVERSE_FIRMWARE_IMAGE_MAP["tplink,archer-c7-v1"], ath79_image
+        )
 
     def test_custom_image_type_present(self):
         t = FirmwareImage._meta.get_field("type")
