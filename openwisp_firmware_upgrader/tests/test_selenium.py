@@ -235,6 +235,12 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
                 200,
                 "Long upgrade option labels should not be limited to 160px.",
             )
+            persistent_label = self.find_element(
+                By.CSS_SELECTOR, "#persistence-row label.is-persistent-checkbox"
+            )
+            self.assertEqual(
+                persistent_label.value_of_css_property("padding-left"), "0px"
+            )
             # JSONSchema configuration editor should not be rendered
             self.wait_for_invisibility(
                 By.XPATH,
@@ -1096,6 +1102,29 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
                 )
             )
             self.wait_for_invisibility(By.CSS_SELECTOR, ".submit-row")
+
+    def test_mass_upgrade_non_boolean_option_label_width(self):
+        schema = {
+            "type": "object",
+            "properties": {"custom": {"type": "string", "title": "Custom option"}},
+        }
+        with patch.object(OpenWrt, "SCHEMA", schema):
+            _, _, _, build, _, _, _ = self._set_up_env()
+            self.login()
+            self.open(
+                reverse(
+                    f"admin:{self.firmware_app_label}_build_change", args=[build.id]
+                )
+            )
+            self.find_element(
+                By.CSS_SELECTOR,
+                '.title-wrapper .object-tools form button[type="submit"]',
+            ).click()
+            self.wait_for_visibility(By.CSS_SELECTOR, ".jsoneditor-wrapper")
+            option_label = self.find_element(
+                By.CSS_SELECTOR, '[data-schemapath="root.custom"] .form-row > label'
+            )
+            self.assertEqual(option_label.value_of_css_property("width"), "160px")
 
 
 @tag("selenium_tests")
