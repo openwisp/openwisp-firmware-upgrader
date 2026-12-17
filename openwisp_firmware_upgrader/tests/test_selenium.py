@@ -208,6 +208,7 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
     @patch(_mock_upgrade, return_value=True)
     def test_batch_upgrade_upgrade_options(self, *args):
         with patch(self._mock_connect, return_value=True):
+            self.web_driver.set_window_size(1366, 768)
             _, _, _, build2, _, _, _ = self._set_up_env()
             self.login()
             self.open(
@@ -223,6 +224,15 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
 
             # Ensure JSONSchema form is rendered
             self.wait_for_visibility(By.CSS_SELECTOR, ".jsoneditor-wrapper")
+            option_label = self.find_element(
+                By.CSS_SELECTOR,
+                '[data-schemapath="root.o"] .form-row > label',
+            )
+            self.assertGreater(
+                option_label.size["width"],
+                200,
+                "Long upgrade option labels should not be limited to 160px.",
+            )
             # JSONSchema configuration editor should not be rendered
             self.wait_for_invisibility(
                 By.XPATH,
