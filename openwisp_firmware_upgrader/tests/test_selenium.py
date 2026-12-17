@@ -208,6 +208,8 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
     @patch(_mock_upgrade, return_value=True)
     def test_batch_upgrade_upgrade_options(self, *args):
         with patch(self._mock_connect, return_value=True):
+            original_size = self.web_driver.get_window_size()
+            self.addCleanup(self.web_driver.set_window_size, **original_size)
             self.web_driver.set_window_size(1366, 768)
             _, _, _, build2, _, _, _ = self._set_up_env()
             self.login()
