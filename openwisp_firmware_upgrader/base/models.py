@@ -54,9 +54,11 @@ from ..tasks import (
 from ..utils import (
     UpgradeProgress,
     escape_notification_message,
+    get_upgrade_connections,
     get_upgrader_class_for_device,
     get_upgrader_class_from_device_connection,
     get_upgrader_schema_for_device,
+    get_working_upgrade_connection,
 )
 
 logger = logging.getLogger(__name__)
@@ -80,6 +82,8 @@ class UpgradeOptionsMixin(models.Model):
         try:
             upgrader_class = self.upgrader_class
         except ObjectDoesNotExist:
+            upgrader_class = None
+        if upgrader_class is None:
             raise ValidationError(
                 _("No related connection or credentials found for this device.")
             )
@@ -213,6 +217,22 @@ class AbstractBuild(TimeStampedEditableModel):
             dry_run_result["device_firmwares"].exists()
             or (firmwareless and dry_run_result["devices"].exists())
         ):
+            # dry_run() drops devices without usable credentials: say so
+            # instead of blaming the filters when that is the only reason.
+            if self._find_related_device_firmwares(
+                group=group, location=location
+            ).exists() or (
+                firmwareless
+                and self._find_firmwareless_devices(
+                    group=group, location=location
+                ).exists()
+            ):
+                raise ValidationError(
+                    _(
+                        "The matching devices have no enabled credentials "
+                        "with a supported update strategy."
+                    )
+                )
             raise ValidationError(
                 _(
                     "No devices found matching the specified filters. "
@@ -242,7 +262,7 @@ class AbstractBuild(TimeStampedEditableModel):
         return batch
 
     def _find_related_device_firmwares(
-        self, select_devices=False, group=None, location=None
+        self, select_devices=False, group=None, location=None, user=None
     ):
         """
         Returns all the DeviceFirmware objects related to the firmware
@@ -264,9 +284,14 @@ class AbstractBuild(TimeStampedEditableModel):
             qs = qs.filter(device__group=group)
         if location:
             qs = qs.filter(device__devicelocation__location=location)
+        # shared builds target every organization: hide the unmanaged ones
+        if user and not user.is_superuser:
+            qs = qs.filter(device__organization__in=user.organizations_managed)
         return qs
 
-    def _find_firmwareless_devices(self, boards=None, group=None, location=None):
+    def _find_firmwareless_devices(
+        self, boards=None, group=None, location=None, user=None
+    ):
         """
         Returns devices which have no related DeviceFirmware
         but that are upgradable to one of the image of this build
@@ -286,6 +311,8 @@ class AbstractBuild(TimeStampedEditableModel):
             qs = qs.filter(group=group)
         if location:
             qs = qs.filter(devicelocation__location=location)
+        if user and not user.is_superuser:
+            qs = qs.filter(organization__in=user.organizations_managed)
         return qs.order_by("-created")
 
 
@@ -1061,13 +1088,14 @@ class AbstractBatchUpgradeOperation(
                 )
 
     @staticmethod
-    def dry_run(build, group=None, location=None):
+    def dry_run(build, group=None, location=None, user=None):
+        device_ids = get_upgrade_connections().values("device_id")
         related_device_fw = build._find_related_device_firmwares(
-            select_devices=True, group=group, location=location
-        )
+            select_devices=True, group=group, location=location, user=user
+        ).filter(device_id__in=device_ids)
         firmwareless_devices = build._find_firmwareless_devices(
-            group=group, location=location
-        )
+            group=group, location=location, user=user
+        ).filter(pk__in=device_ids)
         return {
             "device_firmwares": related_device_fw,
             "devices": firmwareless_devices,
@@ -1079,8 +1107,8 @@ class AbstractBatchUpgradeOperation(
         existing related DeviceFirmware
         """
         device_firmwares = self.build._find_related_device_firmwares(
-            group=self.group, location=self.location
-        )
+            select_devices=True, group=self.group, location=self.location
+        ).filter(device_id__in=get_upgrade_connections().values("device_id"))
         created = 0
         for device_fw in device_firmwares:
             image = self.build.firmwareimage_set.filter(
@@ -1106,7 +1134,7 @@ class AbstractBatchUpgradeOperation(
         for image in self.build.firmwareimage_set.all():
             devices = self.build._find_firmwareless_devices(
                 image.boards, group=self.group, location=self.location
-            )
+            ).filter(pk__in=get_upgrade_connections().values("device_id"))
             for device in devices:
                 device_fw = DeviceFirmware(device=device, image=image)
                 if self._launch_device_firmware(device_fw):
@@ -1241,19 +1269,33 @@ class AbstractBatchUpgradeOperation(
         return self._get_upgrader_schema()
 
     def _get_upgrader_class(self, related_device_fw=None, firmwareless_devices=None):
-        if self.upgrade_operations:
-            return get_upgrader_class_for_device(self.upgrade_operations[0].device)
-        related_device_fw = (
-            related_device_fw
-            or self.build._find_related_device_firmwares(select_devices=True)
-        )
-        if related_device_fw:
-            return get_upgrader_class_for_device(related_device_fw.first().device)
-        firmwareless_devices = (
-            firmwareless_devices or self.build._find_firmwareless_devices()
-        )
-        if firmwareless_devices:
-            return get_upgrader_class_for_device(firmwareless_devices.first())
+        if self.upgrade_operations.exists():
+            candidates = [(self.upgrade_operations, "device_id")]
+        else:
+            if related_device_fw is None:
+                related_device_fw = self.build._find_related_device_firmwares(
+                    group=self.group, location=self.location
+                )
+            if firmwareless_devices is None:
+                firmwareless_devices = self.build._find_firmwareless_devices(
+                    group=self.group, location=self.location
+                )
+            # related devices take priority over firmwareless ones
+            candidates = [
+                (related_device_fw, "device_id"),
+                (firmwareless_devices, "pk"),
+            ]
+        connections = get_upgrade_connections()
+        for queryset, field in candidates:
+            # not a sliced subquery: MySQL rejects LIMIT inside IN (...)
+            device_id = (
+                queryset.filter(**{f"{field}__in": connections.values("device_id")})
+                .values_list(field, flat=True)
+                .first()
+            )
+            if device_id:
+                device_conn = connections.filter(device_id=device_id).first()
+                return get_upgrader_class_from_device_connection(device_conn)
 
     def _get_upgrader_schema(self, related_device_fw=None, firmwareless_devices=None):
         upgrader_class = self._get_upgrader_class(
@@ -1614,9 +1656,16 @@ class AbstractBatchUpgradeOperation(
             return str(build_org_id) in managed_org_ids
         # Shared builds can target several organizations. Recheck the actual
         # targets because the user's access may change while the batch is queued.
-        targets = self.dry_run(
-            build=self.build, group=self.group, location=self.location
-        )
+        # Check every candidate, not only dry_run()'s connected ones: a device
+        # may gain credentials between this check and the upgrade.
+        targets = {
+            "device_firmwares": self.build._find_related_device_firmwares(
+                group=self.group, location=self.location
+            ),
+            "devices": self.build._find_firmwareless_devices(
+                group=self.group, location=self.location
+            ),
+        }
         # Reject the whole batch if any device with recorded firmware belongs
         # to an organization the user no longer manages.
         unmanaged_firmwares = targets["device_firmwares"].exclude(
@@ -2084,9 +2133,8 @@ class AbstractUpgradeOperation(
             )
             self._commit_result()
             return
-        DeviceConnection = swapper.load_model("connection", "DeviceConnection")
         try:
-            conn = DeviceConnection.get_working_connection(self.device)
+            conn = get_working_upgrade_connection(self.device)
         except NoWorkingDeviceConnectionError as error:
             if error.connection is None:
                 # a device with no usable connection can never be upgraded here
@@ -2105,7 +2153,8 @@ class AbstractUpgradeOperation(
                 "Failed to connect with {device} using {credentials}."
                 " Error: {failure_reason}"
             )
-            for conn in self.device.deviceconnection_set.select_related("credentials"):
+            tried = get_upgrade_connections().filter(device=self.device)
+            for conn in tried.select_related("credentials"):
                 self.log_line(
                     log_template.format(
                         device=self.device.name,
@@ -2209,7 +2258,10 @@ class AbstractUpgradeOperation(
 
     @property
     def upgrader_schema(self):
-        return get_upgrader_schema_for_device(self.device)
+        try:
+            return get_upgrader_schema_for_device(self.device)
+        except ObjectDoesNotExist:
+            return None
 
     @property
     def upgrader_class(self):

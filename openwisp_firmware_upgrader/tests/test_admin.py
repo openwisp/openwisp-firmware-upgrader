@@ -11,6 +11,7 @@ from django.conf import settings
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.db import transaction
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -20,6 +21,7 @@ from django.utils.timezone import localtime
 from openwisp_controller.config.tests.test_admin import TestAdmin as TestConfigAdmin
 from openwisp_controller.connection import settings as conn_settings
 from openwisp_firmware_upgrader.admin import (
+    MAX_CREDENTIALLESS_DEVICES,
     BatchUpgradeConfirmationForm,
     BuildAdmin,
     DeviceAdmin,
@@ -171,7 +173,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_related(self):
         self._login()
         env = self._create_upgrade_env()
-        with self.assertNumQueries(15):
+        with self.assertNumQueries(18):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -185,7 +187,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_firmwareless(self):
         self._login()
         env = self._create_upgrade_env(device_firmware=False)
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(17):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -199,6 +201,140 @@ class TestAdmin(BaseTestAdmin, TestCase):
             'name="upgrade_related"',
         )
         self.assertContains(r, 'name="upgrade_all"')
+
+    def _post_confirmation(self, build, **data):
+        data.update({"action": "upgrade_selected", ACTION_CHECKBOX_NAME: (build.pk,)})
+        return self.client.post(self.build_list_url, data, follow=True)
+
+    def _device_url(self, device):
+        return reverse(f"admin:{self.config_app_label}_device_change", args=[device.pk])
+
+    def test_upgrade_intermediate_page_credentialless(self):
+        self._login()
+        for device_firmware in (True, False):
+            for target in ("d1", "d2"):
+                with self.subTest(device_firmware=device_firmware, target=target):
+                    env = self._create_upgrade_env(
+                        device_firmware=device_firmware,
+                        organization=self._create_org(
+                            name=f"org-{device_firmware}-{target}"
+                        ),
+                    )
+                    bad = env[target]
+                    other = env["d2" if target == "d1" else "d1"]
+                    bad.deviceconnection_set.all().delete()
+                    r = self._post_confirmation(env["build2"])
+                    self.assertEqual(r.status_code, 200)
+                    self.assertContains(
+                        r, "no enabled credentials with a supported update strategy"
+                    )
+                    self.assertContains(r, f'<a href="{self._device_url(bad)}">')
+                    self.assertContains(r, bad.name)
+                    self.assertNotContains(r, self._device_url(other))
+                    self.assertNotContains(r, "not shown")
+
+    def test_upgrade_intermediate_page_credentialless_filtered(self):
+        self._login()
+        for device_firmware in (True, False):
+            for field in ("group", "location"):
+                with self.subTest(device_firmware=device_firmware, field=field):
+                    org = self._create_org(name=f"org-{device_firmware}-{field}")
+                    env = self._create_upgrade_env(
+                        device_firmware=device_firmware, organization=org
+                    )
+                    inside, outside = env["d1"], env["d2"]
+                    DeviceConnection.objects.filter(
+                        device__in=[inside, outside]
+                    ).delete()
+                    if field == "group":
+                        value = self._create_device_group(organization=org)
+                        inside.group = value
+                        inside.save()
+                    else:
+                        value = Location.objects.create(
+                            name=f"loc-{device_firmware}", address="x", organization=org
+                        )
+                        DeviceLocation.objects.create(
+                            content_object=inside, location=value
+                        )
+                    # every filtered device lacks credentials, so the
+                    # confirmation fails and the page renders with the filter
+                    r = self._post_confirmation(
+                        env["build2"], upgrade_all="on", **{field: value.pk}
+                    )
+                    self.assertEqual(r.status_code, 200)
+                    self.assertContains(r, f'<a href="{self._device_url(inside)}">')
+                    self.assertNotContains(r, self._device_url(outside))
+
+    def test_upgrade_intermediate_page_credentialless_cap(self):
+        self._login()
+        org = self._get_org()
+        image = self._create_firmware_image(organization=org)
+        devices = [
+            self._create_device(
+                name=f"nocred{i:02}",
+                organization=org,
+                mac_address=f"00:11:22:33:44:{i:02x}",
+                model=image.boards[0],
+            )
+            for i in range(MAX_CREDENTIALLESS_DEVICES)
+        ]
+        self.assertEqual(len(devices), MAX_CREDENTIALLESS_DEVICES)
+        with self.subTest("exactly the maximum"):
+            with self.assertNumQueries(14):
+                r = self._post_confirmation(image.build)
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(
+                len(r.context["credentialless_devices"]), MAX_CREDENTIALLESS_DEVICES
+            )
+            self.assertNotContains(r, "not shown")
+        with self.subTest("above the maximum"):
+            extra = self._create_device(
+                name="nocred99",
+                organization=org,
+                mac_address="00:11:22:33:44:ff",
+                model=image.boards[0],
+            )
+            r = self._post_confirmation(image.build)
+            self.assertEqual(
+                len(r.context["credentialless_devices"]), MAX_CREDENTIALLESS_DEVICES
+            )
+            self.assertContains(r, "not shown")
+            self.assertNotContains(r, self._device_url(extra))
+
+    def test_upgrade_credentialless_only_confirmation(self):
+        self._login()
+        env = self._create_upgrade_env()
+        for case, changes in (
+            ("disabled", {"enabled": False}),
+            ("unmapped", {"update_strategy": "unmapped.Connector"}),
+            ("deleted", None),
+        ):
+            # roll back each case so connections never leak between cases
+            with transaction.atomic():
+                if changes:
+                    DeviceConnection.objects.update(**changes)
+                else:
+                    DeviceConnection.objects.all().delete()
+                for button in ("upgrade_all", "upgrade_related"):
+                    with self.subTest(case=case, button=button):
+                        r = self._post_confirmation(
+                            env["build2"],
+                            upgrade_options='{"c": true}',
+                            **{button: button},
+                        )
+                        self.assertEqual(r.status_code, 200)
+                        self.assertContains(r, "none of the matching devices")
+                        self.assertNotContains(r, "already updated")
+                        self.assertContains(
+                            r, "no enabled credentials with a supported"
+                        )
+                        for device in (env["d1"], env["d2"]):
+                            self.assertContains(r, self._device_url(device))
+                        self.assertNotContains(r, 'name="upgrade_all"')
+                        self.assertNotContains(r, 'name="upgrade_related"')
+                        self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+                transaction.set_rollback(True)
 
     def test_view_device_administrator(self):
         device_fw = self._create_device_firmware()
@@ -2147,6 +2283,38 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 UpgradeOperation.objects.filter(upgrade_options={"c": True}).count(), 2
             )
             self.assertEqual(fw.count(), 2)
+
+    @mock.patch(_mock_upgrade, return_value=True)
+    def test_batch_page_without_connections(self, *args):
+        self.test_upgrade_all()
+        batch = BatchUpgradeOperation.objects.first()
+        DeviceConnection.objects.all().delete()
+        url = reverse(
+            f"admin:{self.app_label}_batchupgradeoperation_change", args=[batch.pk]
+        )
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    @mock.patch(_mock_upgrade, return_value=True)
+    def test_upgrade_operation_page_without_upgradable_connection(self, *args):
+        self.test_upgrade_all()
+        url = reverse(
+            f"admin:{self.app_label}_upgradeoperation_change",
+            args=[UpgradeOperation.objects.first().pk],
+        )
+
+        with self.subTest("update strategy not in UPGRADERS_MAP"):
+            DeviceConnection.objects.update(update_strategy="custom.Connector")
+            self.assertContains(
+                self.client.get(url),
+                "Upgrade options are not supported for this upgrader.",
+            )
+
+        with self.subTest("connections deleted"):
+            DeviceConnection.objects.all().delete()
+            self.assertContains(
+                self.client.get(url),
+                "Upgrade options are not supported for this upgrader.",
+            )
 
     @mock.patch(_mock_upgrade, return_value=True)
     def test_massive_upgrade_operation_page(self, *args):
