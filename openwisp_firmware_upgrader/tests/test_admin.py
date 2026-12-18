@@ -233,6 +233,39 @@ class TestAdmin(BaseTestAdmin, TestCase):
                     self.assertNotContains(r, self._device_url(other))
                     self.assertNotContains(r, "not shown")
 
+    def test_upgrade_intermediate_page_credentialless_filtered(self):
+        self._login()
+        for device_firmware in (True, False):
+            for field in ("group", "location"):
+                with self.subTest(device_firmware=device_firmware, field=field):
+                    org = self._create_org(name=f"org-{device_firmware}-{field}")
+                    env = self._create_upgrade_env(
+                        device_firmware=device_firmware, organization=org
+                    )
+                    inside, outside = env["d1"], env["d2"]
+                    DeviceConnection.objects.filter(
+                        device__in=[inside, outside]
+                    ).delete()
+                    if field == "group":
+                        value = self._create_device_group(organization=org)
+                        inside.group = value
+                        inside.save()
+                    else:
+                        value = Location.objects.create(
+                            name=f"loc-{device_firmware}", address="x", organization=org
+                        )
+                        DeviceLocation.objects.create(
+                            content_object=inside, location=value
+                        )
+                    # every filtered device lacks credentials, so the
+                    # confirmation fails and the page renders with the filter
+                    r = self._post_confirmation(
+                        env["build2"], upgrade_all="on", **{field: value.pk}
+                    )
+                    self.assertEqual(r.status_code, 200)
+                    self.assertContains(r, f'<a href="{self._device_url(inside)}">')
+                    self.assertNotContains(r, self._device_url(outside))
+
     def test_upgrade_intermediate_page_credentialless_cap(self):
         self._login()
         org = self._get_org()

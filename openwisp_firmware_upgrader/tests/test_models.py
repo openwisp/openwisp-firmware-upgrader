@@ -951,10 +951,11 @@ class TestModels(TestUpgraderMixin, TestCase):
         batch = BatchUpgradeOperation.objects.create(
             build=device_fw.image.build, firmwareless=True
         )
-        with mock.patch.object(
-            BatchUpgradeOperation, "upgrade_firmwareless_devices"
-        ) as fwless, mock.patch.object(
-            BatchUpgradeOperation, "upgrade_related_devices"
+        with (
+            mock.patch.object(
+                BatchUpgradeOperation, "upgrade_firmwareless_devices"
+            ) as fwless,
+            mock.patch.object(BatchUpgradeOperation, "upgrade_related_devices"),
         ):
             with self.subTest("no argument reads the stored field"):
                 batch.upgrade()
@@ -1045,9 +1046,10 @@ class TestModels(TestUpgraderMixin, TestCase):
         existing = BatchUpgradeOperation.objects.create(
             build=build, status="scheduled", scheduled_at=future
         )
-        with time_travel(future - timedelta(hours=1)), self.assertRaises(
-            ValidationError
-        ) as ctx:
+        with (
+            time_travel(future - timedelta(hours=1)),
+            self.assertRaises(ValidationError) as ctx,
+        ):
             BatchUpgradeOperation(build=build).full_clean()
         local = timezone.localtime(future)
         self.assertEqual(
@@ -1253,10 +1255,15 @@ class TestModels(TestUpgraderMixin, TestCase):
 
     def test_claim_timeout_minimum(self):
         self.addCleanup(importlib.reload, app_settings)
-        with override_settings(
-            OPENWISP_FIRMWARE_UPGRADER_TASK_TIMEOUT=1500,
-            OPENWISP_FIRMWARE_UPGRADER_PERSISTENT_RETRY_OPTIONS={"claim_timeout": 1600},
-        ), self.assertRaises(ImproperlyConfigured):
+        with (
+            override_settings(
+                OPENWISP_FIRMWARE_UPGRADER_TASK_TIMEOUT=1500,
+                OPENWISP_FIRMWARE_UPGRADER_PERSISTENT_RETRY_OPTIONS={
+                    "claim_timeout": 1600
+                },
+            ),
+            self.assertRaises(ImproperlyConfigured),
+        ):
             importlib.reload(app_settings)
 
     def test_valid_claim_timeout(self):
@@ -1280,45 +1287,64 @@ class TestModels(TestUpgraderMixin, TestCase):
             {"dispatch_jitter": 0},
             {"signal_jitter": -1},
         ):
-            with self.subTest(options=options), override_settings(
-                OPENWISP_FIRMWARE_UPGRADER_PERSISTENT_RETRY_OPTIONS=options,
-            ), self.assertRaises(ImproperlyConfigured):
+            with (
+                self.subTest(options=options),
+                override_settings(
+                    OPENWISP_FIRMWARE_UPGRADER_PERSISTENT_RETRY_OPTIONS=options,
+                ),
+                self.assertRaises(ImproperlyConfigured),
+            ):
                 importlib.reload(app_settings)
 
     def test_reminder_period_non_positive(self):
         self.addCleanup(importlib.reload, app_settings)
-        with override_settings(
-            OPENWISP_FIRMWARE_UPGRADER_PERSISTENT_REMINDER_PERIOD=0,
-        ), self.assertRaises(ImproperlyConfigured):
+        with (
+            override_settings(
+                OPENWISP_FIRMWARE_UPGRADER_PERSISTENT_REMINDER_PERIOD=0,
+            ),
+            self.assertRaises(ImproperlyConfigured),
+        ):
             importlib.reload(app_settings)
 
     def test_schedule_min_delay_below_horizon(self):
         self.addCleanup(importlib.reload, app_settings)
-        with override_settings(
-            OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MIN_DELAY=600,
-            OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MAX_HORIZON=300,
-        ), self.assertRaises(ImproperlyConfigured):
+        with (
+            override_settings(
+                OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MIN_DELAY=600,
+                OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MAX_HORIZON=300,
+            ),
+            self.assertRaises(ImproperlyConfigured),
+        ):
             importlib.reload(app_settings)
 
     def test_schedule_min_delay_negative(self):
         self.addCleanup(importlib.reload, app_settings)
-        with override_settings(
-            OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MIN_DELAY=-3600,
-        ), self.assertRaises(ImproperlyConfigured):
+        with (
+            override_settings(
+                OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MIN_DELAY=-3600,
+            ),
+            self.assertRaises(ImproperlyConfigured),
+        ):
             importlib.reload(app_settings)
 
     def test_schedule_max_horizon_not_positive(self):
         self.addCleanup(importlib.reload, app_settings)
-        with override_settings(
-            OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MAX_HORIZON=0,
-        ), self.assertRaises(ImproperlyConfigured):
+        with (
+            override_settings(
+                OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_MAX_HORIZON=0,
+            ),
+            self.assertRaises(ImproperlyConfigured),
+        ):
             importlib.reload(app_settings)
 
     def test_schedule_launch_timeout_not_positive(self):
         self.addCleanup(importlib.reload, app_settings)
-        with override_settings(
-            OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_LAUNCH_TIMEOUT=0,
-        ), self.assertRaises(ImproperlyConfigured):
+        with (
+            override_settings(
+                OPENWISP_FIRMWARE_UPGRADER_SCHEDULE_LAUNCH_TIMEOUT=0,
+            ),
+            self.assertRaises(ImproperlyConfigured),
+        ):
             importlib.reload(app_settings)
 
     def test_retry_schedule_with_zero_attempts(self):
@@ -1353,10 +1379,13 @@ class TestModels(TestUpgraderMixin, TestCase):
         stale = timezone.now() - timedelta(hours=2)
         UpgradeOperation.objects.filter(pk=op.pk).update(claimed_at=stale)
         op.refresh_from_db()
-        with mock.patch(
-            _working_conn,
-            side_effect=NoWorkingDeviceConnectionError(connection=None),
-        ), self.assertRaises(RecoverableFailure):
+        with (
+            mock.patch(
+                _working_conn,
+                side_effect=NoWorkingDeviceConnectionError(connection=None),
+            ),
+            self.assertRaises(RecoverableFailure),
+        ):
             op.upgrade(recoverable=True)
         op.refresh_from_db()
         self.assertEqual(op.status, "in-progress")
@@ -1371,13 +1400,16 @@ class TestModels(TestUpgraderMixin, TestCase):
             concurrent_op = UpgradeOperation.objects.get(pk=op.pk)
             concurrent_op.cancel()
 
-        with mock.patch(
-            _working_conn,
-            side_effect=NoWorkingDeviceConnectionError(connection=None),
-        ), mock.patch.object(
-            op,
-            "_recoverable_failure_handler",
-            side_effect=cancel_after_pending,
+        with (
+            mock.patch(
+                _working_conn,
+                side_effect=NoWorkingDeviceConnectionError(connection=None),
+            ),
+            mock.patch.object(
+                op,
+                "_recoverable_failure_handler",
+                side_effect=cancel_after_pending,
+            ),
         ):
             op.upgrade(recoverable=False)
         op.refresh_from_db()
@@ -1694,6 +1726,12 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         self._create_device_connection(
             pk=uuid.UUID(int=2), device=env["d2"], credentials=credentials
         )
+        # the selector orders by -created: make d2's firmware the newest
+        now = timezone.now()
+        DeviceFirmware.objects.filter(device=env["d1"]).update(
+            created=now - timedelta(hours=1)
+        )
+        DeviceFirmware.objects.filter(device=env["d2"]).update(created=now)
         batch = BatchUpgradeOperation(build=env["build2"])
         self.assertEqual(batch.upgrader_class.__name__, "OpenWrt")
 
@@ -1842,8 +1880,9 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
                 supported.update_strategy
             ]
         }
-        with mock.patch.object(app_settings, "UPGRADERS_MAP", mapping), mock.patch(
-            self._mock_connect, return_value=True
+        with (
+            mock.patch.object(app_settings, "UPGRADERS_MAP", mapping),
+            mock.patch(self._mock_connect, return_value=True),
         ):
             env["build2"].batch_upgrade(firmwareless=False, is_persistent=False)
         operation = UpgradeOperation.objects.get(device=env["d1"])
