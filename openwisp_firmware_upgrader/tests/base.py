@@ -14,6 +14,7 @@ from django.utils import timezone
 from openwisp_controller.connection.tests.utils import CreateConnectionsMixin
 from openwisp_utils.tests.selenium import SeleniumTestMixin
 
+from ..migrations import assign_default_group_permissions
 from ..swapper import load_model
 
 Build = load_model("Build")
@@ -49,6 +50,17 @@ class TestUpgraderMixin(CreateConnectionsMixin):
         super().tearDown()
         for fw in FirmwareImage.objects.all():
             fw.delete()
+
+    def _ensure_default_group_permissions(self):
+        """
+        Restore default permission groups deleted by TransactionTestCase's
+        database cleanup so later tests can use Administrator and Operator roles.
+        """
+        admin_group, _ = Group.objects.get_or_create(name="Administrator")
+        operator_group, _ = Group.objects.get_or_create(name="Operator")
+        assign_default_group_permissions(
+            admin_group, operator_group, Build._meta.app_label
+        )
 
     def _get_build(self, version="0.1", **kwargs):
         opts = {"version": version}

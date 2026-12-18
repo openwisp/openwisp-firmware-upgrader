@@ -212,14 +212,16 @@ class OpenWrt(object):
 
     def _check_cancellation(self):
         """
-        Check if the upgrade operation has been cancelled.
+        Check if the upgrade operation has been stopped.
         """
         self.upgrade_operation.refresh_from_db()
-        if self.upgrade_operation.status == "cancelled":
+        if self.upgrade_operation.status in ("cancelled", "aborted"):
             if self._non_critical_services_stopped:
                 self.log(_("Restarting non-critical services..."))
                 self._start_non_critical_services()
             self.disconnect()
+            if self.upgrade_operation.status == "aborted":
+                raise UpgradeAborted("Upgrade aborted")
             raise UpgradeCancelled("Upgrade cancelled by user")
 
     def _test_connection(self):
@@ -444,9 +446,11 @@ class OpenWrt(object):
         so at least we can stop the process using
         `subprocess.join(timeout=self.UPGRADE_TIMEOUT)`
         """
-        self.disconnect()
         self.log(_("Upgrade operation in progress..."), save=False)
-        self.upgrade_operation.update_progress(UpgradeProgress.REFLASHING)
+        self.upgrade_operation.begin_reflash()
+        # A concurrent abort can prevent the progress write; do not flash then.
+        self._check_cancellation()
+        self.disconnect()
 
         failure_queue = Queue()
         subprocess = Process(
@@ -554,6 +558,18 @@ class OpenWrt(object):
             self.log(_("Upgrade completed successfully."), save=False)
             return
         # if all previous attempts failed
+        device = self.upgrade_operation.device
+        if (
+            type(device)
+            .objects.filter(pk=device.pk, organization__is_active=False)
+            .exists()
+        ):
+            self.log(
+                _(
+                    "The organization is disabled, which can prevent reconnection. "
+                    "The firmware result could not be confirmed."
+                )
+            )
         raise ReconnectionFailed(
             "Giving up, device not reachable anymore after upgrade"
         )

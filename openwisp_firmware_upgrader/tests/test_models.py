@@ -25,6 +25,7 @@ from ..exceptions import (
 from ..hardware import FIRMWARE_IMAGE_MAP, REVERSE_FIRMWARE_IMAGE_MAP
 from ..swapper import load_model
 from ..tasks import upgrade_firmware
+from ..upgraders.openwrt import OpenWrt
 from .base import TestUpgraderMixin, time_travel
 
 Group = swapper.load_model("openwisp_users", "Group")
@@ -310,6 +311,20 @@ class TestModels(TestUpgraderMixin, TestCase):
         uo.refresh_from_db()
         self.assertEqual(uo.log, "line1\nline2")
 
+    def test_upgrade_operation_progress_persist_after_organization_disabled(self):
+        device_fw = self._create_device_firmware()
+        uo = UpgradeOperation(device=device_fw.device, image=device_fw.image)
+        uo.full_clean()
+        uo.save()
+        org = device_fw.device.organization
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+        uo.log_line("line1")
+        uo.update_progress(50)
+        uo.refresh_from_db()
+        self.assertEqual(uo.log, "line1")
+        self.assertEqual(uo.progress, 50)
+
     def test_upgrade_operation_update_progress(self):
         self._create_device_firmware(upgrade=True)
         uo = UpgradeOperation.objects.first()
@@ -363,6 +378,23 @@ class TestModels(TestUpgraderMixin, TestCase):
         operation.refresh_from_db()
         self.assertEqual(operation.status, "aborted")
         self.assertIn("deactivated", operation.log)
+
+    def test_upgrade_operation_aborts_when_organization_disabled_before_worker_runs(
+        self,
+    ):
+        device_fw = self._create_device_firmware()
+        operation = UpgradeOperation(device=device_fw.device, image=device_fw.image)
+        operation.full_clean()
+        operation.save()
+        org = device_fw.device.organization
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+        with mock.patch.object(DeviceConnection, "get_working_connection") as mocked:
+            operation.upgrade()
+        mocked.assert_not_called()
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "aborted")
+        self.assertIn("disabled", operation.log)
 
     def test_concurrent_cancellation_race_condition(self):
         """Test that concurrent cancellation attempts don't cause errors."""
@@ -608,6 +640,19 @@ class TestModels(TestUpgraderMixin, TestCase):
         mock_logger.info.assert_called_once_with(
             "Deleted firmware file: %s", "firmware.bin"
         )
+
+    def test_batch_upgrade_disabled_organization(self):
+        env = self._create_upgrade_env()
+        org = env["category"].organization
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+        with self.assertRaises(ValidationError) as cm:
+            env["build2"].batch_upgrade(firmwareless=False)
+        self.assertIn(
+            "Firmware upgrades are not allowed for disabled organizations.",
+            str(cm.exception),
+        )
+        self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
 
     def test_batch_upgrade_operation_str(self):
         build = self._create_build()
@@ -1642,6 +1687,24 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
             self.assertEqual(batch.build, env["build2"])
             self.assertEqual(batch.status, "success")
 
+    @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
+    def test_upgrade_related_devices_query_count(self, _mocked_delay):
+        env = self._create_upgrade_env()
+        batch = BatchUpgradeOperation.objects.create(build=env["build2"])
+        # Each target and its organization are reloaded before launch.
+        with self.assertNumQueries(56):
+            batch.upgrade(firmwareless=False)
+        self.assertEqual(batch.upgradeoperation_set.count(), 2)
+
+    @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
+    def test_upgrade_firmwareless_devices_query_count(self, _mocked_delay):
+        env = self._create_upgrade_env(device_firmware=False)
+        batch = BatchUpgradeOperation.objects.create(build=env["build2"])
+        # Each target and its organization are reloaded before launch.
+        with self.assertNumQueries(56):
+            batch.upgrade(firmwareless=True)
+        self.assertEqual(batch.upgradeoperation_set.count(), 2)
+
     @mock.patch("openwisp_notifications.signals.notify.send")
     @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
     def test_batch_waits_for_operations(self, mocked_upgrade, mocked_notify):
@@ -1749,6 +1812,58 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         batch = BatchUpgradeOperation.objects.first()
         self.assertEqual(batch.status, "in-progress")
 
+    def test_upgrade_retry_aborts_after_deactivation_or_disabled_org(self):
+        cases = (
+            ("deactivated-device", lambda device: device.deactivate()),
+            (
+                "disabled-organization",
+                lambda device: (
+                    setattr(device.organization, "is_active", False),
+                    device.organization.save(update_fields=["is_active"]),
+                ),
+            ),
+        )
+        for label, disable in cases:
+            with self.subTest(label):
+                # Each case needs its own org/build/device: reusing the
+                # defaults across subTests would hit their unique_together
+                # constraints, since this is a TransactionTestCase and
+                # nothing is rolled back between subTests.
+                org = self._create_org(name=label, slug=label)
+                category = self._create_category(name=label, organization=org)
+                build = self._create_build(category=category, version="0.1")
+                image = self._create_firmware_image(build=build)
+                device = self._create_device(
+                    name=label, organization=org, model=image.boards[0]
+                )
+                self._create_config(device=device)
+                self._create_device_connection(device=device)
+                device_fw = DeviceFirmware(device=device, image=image)
+                device_fw.full_clean()
+                device_fw.save(upgrade=False)
+                operation = UpgradeOperation(
+                    device=device_fw.device, image=device_fw.image
+                )
+                operation.full_clean()
+                operation.save()
+                with mock.patch.object(
+                    DeviceConnection,
+                    "get_working_connection",
+                    side_effect=RecoverableFailure("connection error"),
+                ):
+                    with self.assertRaises(RecoverableFailure):
+                        operation.upgrade()
+                operation.refresh_from_db()
+                self.assertEqual(operation.status, "in-progress")
+                disable(device_fw.device)
+                with mock.patch.object(
+                    DeviceConnection, "get_working_connection"
+                ) as mocked:
+                    operation.upgrade()
+                mocked.assert_not_called()
+                operation.refresh_from_db()
+                self.assertEqual(operation.status, "aborted")
+
     def test_device_fw_not_created_on_device_connection_save(self):
         org = self._get_org()
         category = self._get_category(organization=org)
@@ -1847,6 +1962,26 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         org.delete()
         # Check that the file was deleted
         self.assertEqual(file_storage_backend.exists(file_name), False)
+
+    def test_delete_firmware_files_of_disabled_organization(self):
+        file_storage_backend = FirmwareImage.file.field.storage
+        org = self._create_org(name="disabled-org")
+        category = self._create_category(organization=org)
+        build = self._create_build(category=category)
+        image = self._create_firmware_image(build=build)
+        file_name = image.file.name
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+
+        with self.subTest("Direct image delete still removes the file"):
+            image.delete()
+            self.assertEqual(file_storage_backend.exists(file_name), False)
+
+        with self.subTest("Build delete of a disabled org still schedules cleanup"):
+            image2 = self._create_firmware_image(build=build)
+            file_name2 = image2.file.name
+            build.delete()
+            self.assertEqual(file_storage_backend.exists(file_name2), False)
 
     @mock.patch(_mock_updrade, return_value=True)
     def test_batch_upgrade_with_group_filtering(self, *_args):
@@ -2109,6 +2244,134 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
     )
     @mock.patch("openwisp_firmware_upgrader.websockets._run_coroutine_safely")
     @mock.patch("openwisp_firmware_upgrader.tasks.upgrade_firmware.apply_async")
+    def test_batch_upgrade_excludes_disabled_organization_devices(self, *args):
+        shared_category = self._create_category(organization=None)
+        active_org = self._get_org()
+        disabled_org = self._create_org(name="disabled-org")
+        build = self._create_build(category=shared_category, version="0.1")
+        image = self._create_firmware_image(build=build)
+        self._create_credentials(organization=None, auto_add=True)
+        active_device = self._create_device(
+            name="active-device",
+            organization=active_org,
+            model=image.boards[0],
+            mac_address="00:11:22:33:66:01",
+        )
+        disabled_org_device = self._create_device(
+            name="disabled-org-device",
+            organization=disabled_org,
+            model=image.boards[0],
+            mac_address="00:11:22:33:66:02",
+        )
+        self._create_config(device=active_device)
+        self._create_config(device=disabled_org_device)
+        type(disabled_org).objects.filter(pk=disabled_org.pk).update(is_active=False)
+        disabled_org_device.refresh_from_db()
+        self.assertFalse(disabled_org_device.is_deactivated())
+
+        with self.subTest("firmwareless target resolution"):
+            result = BatchUpgradeOperation.dry_run(build=build)
+            self.assertEqual(result["devices"].count(), 1)
+            result_device = result["devices"].first()
+            self.assertEqual(result_device.pk, active_device.pk)
+            self.assertNotEqual(result_device.pk, disabled_org_device.pk)
+
+        with self.subTest("related device_firmware target resolution"):
+            build2 = self._create_build(category=shared_category, version="0.2")
+            with mock.patch(
+                "openwisp_firmware_upgrader.base.models."
+                "AbstractDeviceFirmware.create_upgrade_operation"
+            ):
+                DeviceFirmware.objects.create(
+                    device=active_device, image=image, installed=True
+                )
+                DeviceFirmware.objects.create(
+                    device=disabled_org_device, image=image, installed=True
+                )
+            result = BatchUpgradeOperation.dry_run(build=build2)
+            device_ids = [
+                fw.device.pk
+                for fw in result["device_firmwares"].select_related("device")
+            ]
+            self.assertIn(active_device.pk, device_ids)
+            self.assertNotIn(disabled_org_device.pk, device_ids)
+
+    @mock.patch(
+        "openwisp_controller.connection.apps.ConnectionConfig._launch_update_config"
+    )
+    def test_batch_status_recalculated_with_existing_operations_after_org_disabled(
+        self, *_args
+    ):
+        env = self._create_upgrade_env()
+        batch = BatchUpgradeOperation.objects.create(
+            build=env["build2"], status="in-progress"
+        )
+        op1 = UpgradeOperation.objects.create(
+            device=env["d1"],
+            image=env["image2a"],
+            batch=batch,
+            status="in-progress",
+            progress=100,
+        )
+        op2 = UpgradeOperation.objects.create(
+            device=env["d2"],
+            image=env["image2b"],
+            batch=batch,
+            status="in-progress",
+            progress=100,
+        )
+        org = env["category"].organization
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+
+        op1.status = "success"
+        op1.save()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "in-progress")
+
+        op2.status = "success"
+        op2.save()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "success")
+
+    @mock.patch(
+        "openwisp_controller.connection.apps.ConnectionConfig._launch_update_config"
+    )
+    def test_batch_upgrade_aborted_when_organization_disabled_before_worker_runs(
+        self, *_args
+    ):
+        env = self._create_upgrade_env()
+        batch = BatchUpgradeOperation(build=env["build2"])
+        batch.full_clean()
+        batch.save()
+        org = env["category"].organization
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+        batch.upgrade(firmwareless=False)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(batch.upgradeoperation_set.count(), 0)
+
+    @mock.patch(
+        "openwisp_controller.connection.apps.ConnectionConfig._launch_update_config"
+    )
+    def test_batch_upgrade_zero_operations_marked_failed(self, *_args):
+        env = self._create_upgrade_env()
+        env["d1"].deactivate()
+        env["d2"].deactivate()
+        batch = BatchUpgradeOperation(build=env["build2"])
+        batch.full_clean()
+        batch.save()
+        batch.upgrade(firmwareless=False)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "failed")
+        self.assertEqual(batch.upgradeoperation_set.count(), 0)
+
+    @mock.patch(
+        "openwisp_controller.connection.apps.ConnectionConfig._launch_update_config"
+    )
+    @mock.patch("openwisp_firmware_upgrader.websockets._run_coroutine_safely")
+    @mock.patch("openwisp_firmware_upgrader.tasks.upgrade_firmware.apply_async")
     def test_batch_upgrade_excludes_deactivated_devices(self, *args):
         env = self._create_upgrade_env()
         # Test firmwareless=False case (devices with existing DeviceFirmware)
@@ -2186,6 +2449,50 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
             str(cm.exception),
         )
 
+    def test_disabled_organization_validation(self):
+        device_fw = self._create_device_firmware()
+        device = device_fw.device
+        org = device.organization
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+
+        with self.subTest("DeviceFirmware validation"):
+            with self.assertRaises(ValidationError) as cm:
+                new_device_fw = DeviceFirmware(device=device, image=device_fw.image)
+                new_device_fw.full_clean()
+            self.assertIn(
+                "Firmware upgrades are not allowed for disabled organizations.",
+                str(cm.exception),
+            )
+
+        with self.subTest("UpgradeOperation validation"):
+            with self.assertRaises(ValidationError) as cm:
+                operation = UpgradeOperation(device=device, image=device_fw.image)
+                operation.full_clean()
+            self.assertIn(
+                "Upgrade operations are not allowed for disabled organizations.",
+                str(cm.exception),
+            )
+
+        with self.subTest("DeviceFirmware.save(upgrade=True) raises and creates no op"):
+            uo_count = UpgradeOperation.objects.count()
+            previous_image_id = device_fw.image_id
+            previous_installed = device_fw.installed
+            build = self._create_build(
+                category=device_fw.image.build.category, version="0.2"
+            )
+            device_fw.image = self._create_firmware_image(build=build)
+            with self.assertRaises(ValidationError) as cm:
+                device_fw.save(upgrade=True)
+            self.assertIn(
+                "Upgrade operations are not allowed for disabled organizations.",
+                str(cm.exception),
+            )
+            self.assertEqual(UpgradeOperation.objects.count(), uo_count)
+            device_fw.refresh_from_db()
+            self.assertEqual(device_fw.image_id, previous_image_id)
+            self.assertEqual(device_fw.installed, previous_installed)
+
     @mock.patch("openwisp_notifications.signals.notify.send")
     def test_batch_result_locks_batch_before_child_update(self, notify):
         env = self._create_upgrade_env()
@@ -2259,3 +2566,235 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         batch.refresh_from_db()
         self.assertEqual(operation.status, "cancelled")
         self.assertEqual(batch.status, "cancelled")
+
+    def test_worker_progress_and_log_preserve_organization_abort(self):
+        device_firmware = self._create_device_firmware()
+        operation = UpgradeOperation.objects.create(
+            device=device_firmware.device, image=device_firmware.image
+        )
+        stale = UpgradeOperation.objects.get(pk=operation.pk)
+        organization = device_firmware.device.organization
+        organization.is_active = False
+        organization.save(update_fields=["is_active"])
+        operation.refresh_from_db()
+        cancellation_log = operation.log
+        self.assertEqual(operation.status, "aborted")
+
+        with self.subTest("progress"):
+            stale.update_progress(10)
+            operation.refresh_from_db()
+            self.assertEqual(operation.status, "aborted")
+            self.assertEqual(operation.log, cancellation_log)
+
+        with self.subTest("log"):
+            UpgradeOperation.objects.filter(pk=operation.pk).update(
+                status="aborted", log=cancellation_log
+            )
+            stale.status = "in-progress"
+            stale.log = ""
+            stale.log_line("Worker progress")
+            operation.refresh_from_db()
+            self.assertEqual(operation.status, "aborted")
+            self.assertEqual(operation.log, cancellation_log)
+
+    def test_worker_progress_saves_buffered_log(self):
+        device_firmware = self._create_device_firmware()
+        operation = UpgradeOperation.objects.create(
+            device=device_firmware.device, image=device_firmware.image
+        )
+        operation.log_line("Connected", save=False)
+        operation.update_progress(10)
+        operation.refresh_from_db()
+        self.assertEqual(operation.progress, 10)
+        self.assertEqual(operation.log, "Connected")
+
+    def test_organization_disabled_during_connection_stops_upgrade(self):
+        device_firmware = self._create_device_firmware()
+        operation = UpgradeOperation.objects.create(
+            device=device_firmware.device, image=device_firmware.image
+        )
+        stale = UpgradeOperation.objects.get(pk=operation.pk)
+        organization = device_firmware.device.organization
+        connection = mock.Mock()
+
+        def disable_organization():
+            organization.is_active = False
+            organization.save(update_fields=["is_active"])
+            return True
+
+        connection.connect.side_effect = disable_organization
+        upgrader = OpenWrt(stale, connection)
+        with mock.patch.object(
+            upgrader,
+            "_verify_device_uuid",
+            side_effect=AssertionError(
+                "Upgrade proceeded after organization was disabled"
+            ),
+        ) as verify:
+            with self.assertRaises(UpgradeAborted):
+                upgrader.upgrade(operation.image.file)
+        verify.assert_not_called()
+        connection.disconnect.assert_called_once()
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "aborted")
+        self.assertIn(
+            "Upgrade aborted because the organization has been disabled.",
+            operation.log,
+        )
+
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_batch_with_successful_and_aborted_operations_is_aborted(self, notify):
+        env = self._create_upgrade_env()
+        batch = self._create_batch_upgrade_operation(
+            build=env["build2"], status="in-progress"
+        )
+        successful = UpgradeOperation.objects.create(
+            device=env["d1"], image=env["image2a"], batch=batch
+        )
+        aborted = UpgradeOperation.objects.create(
+            device=env["d2"], image=env["image2b"], batch=batch
+        )
+        successful.status = "success"
+        successful.save()
+        organization = env["d2"].organization
+        organization.is_active = False
+        organization.save(update_fields=["is_active"])
+        aborted.refresh_from_db()
+        batch.refresh_from_db()
+        self.assertEqual(aborted.status, "aborted")
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(notify.call_count, 1)
+        self.assertIn("organization was disabled", notify.call_args.kwargs["message"])
+        self.assertIn("upgrades completed", notify.call_args.kwargs["message"])
+
+    def test_device_upgrade_finishes_after_batch_is_aborted(self):
+        device_firmware = self._create_device_firmware()
+        batch = self._create_batch_upgrade_operation(
+            build=device_firmware.image.build, status="in-progress"
+        )
+        operation = self._create_upgrade_operation(
+            device_fw=device_firmware, batch=batch
+        )
+        BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="aborted")
+        upgrader = OpenWrt(operation, mock.Mock())
+        with mock.patch.multiple(
+            upgrader,
+            _test_connection=mock.DEFAULT,
+            _verify_device_uuid=mock.DEFAULT,
+            _test_checksum=mock.DEFAULT,
+            get_remote_path=mock.DEFAULT,
+            upload=mock.DEFAULT,
+            _test_image=mock.DEFAULT,
+            _reflash=mock.DEFAULT,
+            _write_checksum=mock.DEFAULT,
+        ) as methods:
+            upgrader.upgrade(operation.image.file)
+        methods["_reflash"].assert_called_once()
+        operation.status = "success"
+        self.assertTrue(operation._commit_result())
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "success")
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")
+
+    def test_abort_before_reflashing_does_not_start_process(self):
+        device_firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=device_firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        upgrader._non_critical_services_stopped = True
+        update_progress = operation.update_progress
+
+        def abort_before_progress(progress):
+            UpgradeOperation.objects.filter(pk=operation.pk).update(status="aborted")
+            update_progress(progress)
+
+        def restart_services():
+            upgrader.connection.disconnect.assert_not_called()
+
+        with mock.patch.object(
+            operation, "update_progress", side_effect=abort_before_progress
+        ), mock.patch(
+            "openwisp_firmware_upgrader.upgraders.openwrt.Process",
+            side_effect=AssertionError("Flashing process must not start"),
+        ) as process, mock.patch.object(
+            upgrader, "_start_non_critical_services", side_effect=restart_services
+        ) as restart:
+            with self.assertRaises(UpgradeAborted):
+                upgrader._reflash("/tmp/firmware")
+        process.assert_not_called()
+        restart.assert_called_once()
+
+    def test_reconnection_failure_logs_disabled_organization(self):
+        device_firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=device_firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        upgrader.addresses = ["192.0.2.1"]
+        upgrader.RECONNECT_MAX_RETRIES = 1
+        organization = device_firmware.device.organization
+        for is_active in (False, True):
+            with self.subTest(is_active=is_active):
+                type(organization).objects.filter(pk=organization.pk).update(
+                    is_active=is_active
+                )
+                operation.log = ""
+                operation.save(update_fields=["log"])
+                with mock.patch.object(
+                    upgrader,
+                    "_refresh_addresses",
+                    side_effect=NoWorkingDeviceConnectionError(connection=None),
+                ), mock.patch("openwisp_firmware_upgrader.upgraders.openwrt.sleep"):
+                    with self.assertRaises(ReconnectionFailed):
+                        upgrader._write_checksum("checksum")
+                operation.refresh_from_db()
+                message = "The organization is disabled, which can prevent reconnection"
+                if is_active:
+                    self.assertNotIn(message, operation.log)
+                else:
+                    self.assertIn(message, operation.log)
+
+    def test_notification_failure_does_not_skip_disabling_upgrades(self):
+        firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=firmware)
+        batch = self._create_scheduled_batch(build=firmware.image.build)
+        organization = firmware.device.organization
+        with mock.patch(
+            "openwisp_notifications.signals.notify.send",
+            side_effect=RuntimeError("notification unavailable"),
+        ) as notify, mock.patch("django.db.backends.base.base.logger.error") as log:
+            organization.is_active = False
+            organization.save(update_fields=["is_active"])
+        notify.assert_called()
+        log.assert_called()
+        operation.refresh_from_db()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(operation.status, "aborted")
+
+    def test_disabled_organization_before_reflash_stops_upgrade(self):
+        firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        organization = firmware.device.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        with mock.patch(
+            "openwisp_firmware_upgrader.upgraders.openwrt.Process",
+            side_effect=AssertionError("Flashing process must not start"),
+        ) as process:
+            with self.assertRaises(UpgradeAborted):
+                upgrader._reflash("/tmp/firmware")
+        process.assert_not_called()
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, "aborted")
+
+    def test_preflash_abort_restores_services_if_receiver_stopped_operation(self):
+        firmware = self._create_device_firmware()
+        operation = self._create_upgrade_operation(device_fw=firmware)
+        upgrader = OpenWrt(operation, mock.Mock())
+        upgrader._non_critical_services_stopped = True
+        organization = firmware.device.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        operation.abort("Organization disabled")
+        with mock.patch.object(upgrader, "_start_non_critical_services") as restart:
+            with self.assertRaises(UpgradeAborted):
+                upgrader._reflash("/tmp/firmware")
+        restart.assert_called_once()

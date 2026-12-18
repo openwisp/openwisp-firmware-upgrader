@@ -187,6 +187,11 @@ function updateBatchProgress(data) {
         statusClass = FW_UPGRADE_CSS_CLASSES.CANCELLED;
         showPercentageText = false;
         break;
+      case FW_UPGRADE_STATUS.ABORTED:
+        progressPercentage = 100;
+        statusClass = FW_UPGRADE_CSS_CLASSES.ABORTED;
+        showPercentageText = false;
+        break;
       case FW_UPGRADE_STATUS.FAILED: {
         let successfulOpsCount = $("#result_list tbody tr").filter(function () {
           let statusText = $(this).find(".status-cell .status-content").text().trim();
