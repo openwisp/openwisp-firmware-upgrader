@@ -7,25 +7,17 @@ openwisp-firmware-upgrader
 .. image:: https://coveralls.io/repos/openwisp/openwisp-firmware-upgrader/badge.svg
     :target: https://coveralls.io/r/openwisp/openwisp-firmware-upgrader
 
-.. image:: https://img.shields.io/librariesio/release/github/openwisp/openwisp-firmware-upgrader
-    :target: https://libraries.io/github/openwisp/openwisp-firmware-upgrader#repository_dependencies
-    :alt: Dependency monitoring
-
 .. image:: https://img.shields.io/gitter/room/nwjs/nw.js.svg?style=flat-square
     :target: https://gitter.im/openwisp/general
     :alt: support chat
 
 .. image:: https://badge.fury.io/py/openwisp-firmware-upgrader.svg
-    :target: http://badge.fury.io/py/openwisp-firmware-upgrader
+    :target: https://pypi.org/project/openwisp-firmware-upgrader/
     :alt: Pypi Version
 
 .. image:: https://pepy.tech/badge/openwisp-firmware-upgrader
     :target: https://pepy.tech/project/openwisp-firmware-upgrader
     :alt: Downloads
-
-.. image:: https://img.shields.io/badge/code%20style-black-000000.svg
-    :target: https://pypi.org/project/black/
-    :alt: code style: black
 
 ----
 
