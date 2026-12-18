@@ -140,8 +140,10 @@ operation admin page (20 operations per page).
 
 - A ``page`` that is missing, not a number or out of range returns page 1.
   Use the ``page`` field of the response to know which page was sent.
-- A ``status`` that matches no operation returns an empty page.
-- An ``organization`` that is not a valid UUID gets no response.
+- A missing or empty ``status``, ``organization`` or ``q`` is not applied
+  as a filter.
+- A non-empty ``status`` that matches no operation returns an empty page.
+- A non-empty ``organization`` that is not a valid UUID gets no response.
 
 .. code-block:: javascript
 
