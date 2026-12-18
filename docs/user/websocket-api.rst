@@ -136,8 +136,12 @@ To request the current state of the batch:
 When the client sends ``request_current_state``, the server responds with
 exactly one message. It contains only the operations of the requested
 page, in the same order and with the same filters as the batch upgrade
-operation admin page (20 operations per page). Invalid filter values get
-no response.
+operation admin page (20 operations per page).
+
+- A ``page`` that is missing, not a number or out of range returns page 1.
+  Use the ``page`` field of the response to know which page was sent.
+- A ``status`` that matches no operation returns an empty page.
+- An ``organization`` that is not a valid UUID gets no response.
 
 .. code-block:: javascript
 
