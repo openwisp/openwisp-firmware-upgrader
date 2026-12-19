@@ -122,7 +122,11 @@ To request the current state of the batch:
 
     {
         "type": "request_current_state",    // Required. Requests current batch state.
-        "batch_id": "<uuid>"                // Must match the <batch_id> in the URL.
+        "batch_id": "<uuid>",               // Must match the <batch_id> in the URL.
+        "page": <integer>,                  // Optional. Page of operations, defaults to 1.
+        "status": "<string>",               // Optional. Only operations with this status.
+        "organization": "<uuid>",           // Optional. Only devices of this organization.
+        "q": "<string>"                     // Optional. Only devices whose name contains this text.
     }
 
 .. warning::
@@ -130,7 +134,16 @@ To request the current state of the batch:
     Any other message type is ignored.
 
 When the client sends ``request_current_state``, the server responds with
-exactly one message:
+exactly one message. It contains only the operations of the requested
+page, in the same order and with the same filters as the batch upgrade
+operation admin page (20 operations per page).
+
+- A ``page`` that is missing, not a number or out of range returns page 1.
+  Use the ``page`` field of the response to know which page was sent.
+- A missing or empty ``status``, ``organization`` or ``q`` is not applied
+  as a filter.
+- A non-empty ``status`` that matches no operation returns an empty page.
+- A non-empty ``organization`` that is not a valid UUID gets no response.
 
 .. code-block:: javascript
 
@@ -156,7 +169,10 @@ exactly one message:
                 "modified": "<datetime>",   // Last modification timestamp
                 "created": "<datetime>"     // Creation timestamp
             }
-        ]
+        ],
+        "page": <integer>,                  // Page returned
+        "num_pages": <integer>,             // Number of pages
+        "total_rows": <integer>             // Operations matching the filters
     }
 
 Real-time Updates
