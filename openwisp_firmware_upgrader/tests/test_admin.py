@@ -173,7 +173,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_related(self):
         self._login()
         env = self._create_upgrade_env()
-        with self.assertNumQueries(18):
+        with self.assertNumQueries(19):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -187,7 +187,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
     def test_upgrade_intermediate_page_firmwareless(self):
         self._login()
         env = self._create_upgrade_env(device_firmware=False)
-        with self.assertNumQueries(17):
+        with self.assertNumQueries(18):
             r = self.client.post(
                 self.build_list_url,
                 {
@@ -281,7 +281,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
         ]
         self.assertEqual(len(devices), MAX_CREDENTIALLESS_DEVICES)
         with self.subTest("exactly the maximum"):
-            with self.assertNumQueries(14):
+            with self.assertNumQueries(15):
                 r = self._post_confirmation(image.build)
             self.assertEqual(r.status_code, 200)
             self.assertEqual(
@@ -331,10 +331,50 @@ class TestAdmin(BaseTestAdmin, TestCase):
                         )
                         for device in (env["d1"], env["d2"]):
                             self.assertContains(r, self._device_url(device))
-                        self.assertNotContains(r, 'name="upgrade_all"')
                         self.assertNotContains(r, 'name="upgrade_related"')
+                        # filters stay editable and resubmittable to correct
+                        # the selection
+                        self.assertContains(r, 'name="upgrade_all"')
+                        self.assertContains(r, 'name="group"')
+                        self.assertContains(r, 'name="location"')
                         self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
                 transaction.set_rollback(True)
+
+    def test_upgrade_intermediate_page_keeps_known_only_choice(self):
+        self._login()
+        env = self._create_upgrade_env()
+        # matching device without firmware record and without credentials
+        self._create_device(
+            name="nocred",
+            organization=self._get_org(),
+            mac_address="00:11:22:33:44:55",
+            model=env["image2a"].boards[0],
+        )
+        r = self._post_confirmation(env["build2"])
+        self.assertEqual(r.context["firmwareless_count"], 0)
+        self.assertEqual(r.context["related_count"], 2)
+        self.assertContains(r, 'name="upgrade_related"')
+        self.assertContains(r, 'name="upgrade_all"')
+
+    def test_upgrade_intermediate_page_hides_unmanaged_devices(self):
+        org1 = self._get_org()
+        org2 = self._create_org(name="Org 2", slug="org2")
+        # a shared category later gets an owner while the firmware records
+        # still point to devices of another organization
+        category = self._create_category(organization=None)
+        env = self._create_upgrade_env(organization=org2, category=category)
+        Category.objects.filter(pk=category.pk).update(organization=org1)
+        env["d1"].deviceconnection_set.all().delete()
+        self._create_administrator(organizations=[org1])
+        self._login(username="administrator", password="tester")
+        r = self._post_confirmation(env["build2"])
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context["related_count"], 0)
+        self.assertEqual(r.context["credentialless_devices"], [])
+        self.assertFalse(r.context["has_firmwareless"])
+        for device in (env["d1"], env["d2"]):
+            self.assertNotContains(r, self._device_url(device))
+            self.assertNotContains(r, device.name)
 
     def test_view_device_administrator(self):
         device_fw = self._create_device_firmware()

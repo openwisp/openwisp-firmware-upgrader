@@ -1794,6 +1794,59 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
             ):
                 batch.validate_upgrade_options()
 
+    def test_reschedule_keeps_options_when_group_has_no_eligible_devices(self):
+        env = self._create_upgrade_env()
+        group = self._create_device_group(organization=self._get_org())
+        env["d1"].group = group
+        env["d1"].save()
+        batch = env["build2"].batch_upgrade(
+            firmwareless=False,
+            group=group,
+            scheduled_at=timezone.now() + timedelta(hours=1),
+            upgrade_options={"c": True},
+        )
+        env["d1"].group = None
+        env["d1"].save()
+        new_time = timezone.now() + timedelta(hours=2)
+        batch.reschedule(scheduled_at=new_time)
+        batch.refresh_from_db()
+        self.assertEqual(batch.scheduled_at, new_time)
+
+    def test_batch_upgrade_scoped_to_initiator(self):
+        org1 = self._get_org()
+        org2 = self._create_org(name="Org 2", slug="org2")
+        # a shared category later gets an owner while the firmware records
+        # still point to devices of another organization
+        category = self._create_category(organization=None)
+        env = self._create_upgrade_env(organization=org2, category=category)
+        Category.objects.filter(pk=category.pk).update(organization=org1)
+        admin = self._create_administrator(organizations=[org1])
+        credentials = DeviceConnection.objects.first().credentials
+        message = "No devices found matching"
+        for firmwareless in (False, True):
+            if firmwareless:
+                DeviceFirmware.objects.all().delete()
+                # devices without firmware are only reached through a build
+                # that is still shared
+                Category.objects.filter(pk=category.pk).update(organization=None)
+            build = Build.objects.get(pk=env["build2"].pk)
+            for connected in (True, False):
+                with self.subTest(firmwareless=firmwareless, connected=connected):
+                    DeviceConnection.objects.all().delete()
+                    if connected:
+                        for device in (env["d1"], env["d2"]):
+                            self._create_device_connection(
+                                device=device, credentials=credentials
+                            )
+                    with self.assertRaisesMessage(ValidationError, message):
+                        build.batch_upgrade(
+                            firmwareless=firmwareless, initiated_by=admin
+                        )
+                    self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+        with self.subTest("unscoped initiator still gets the credentials hint"):
+            with self.assertRaisesMessage(ValidationError, "no enabled credentials"):
+                build.batch_upgrade(firmwareless=True, initiated_by=self._get_admin())
+
     @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
     def test_upgrade_skips_disabled_connections(self, dispatch):
         env = self._create_upgrade_env()

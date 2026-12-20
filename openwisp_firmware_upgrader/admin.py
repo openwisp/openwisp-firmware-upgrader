@@ -51,6 +51,7 @@ from .utils import (
     get_upgrade_connections,
     get_upgrader_schema_for_device,
     reinterpret_in_timezone,
+    scope_to_managed,
 )
 from .widgets import (
     FirmwareSchemaWidget,
@@ -390,6 +391,7 @@ class BuildAdmin(BaseAdmin):
                     )
         dry_run_kwargs = {
             "build": build,
+            "user": request.user,
         }
         if form.is_bound:
             group = form.cleaned_data.get("group") if not form.errors else None
@@ -405,14 +407,22 @@ class BuildAdmin(BaseAdmin):
             "group": dry_run_kwargs.get("group"),
             "location": dry_run_kwargs.get("location"),
         }
+        # Scope every candidate to the requester: shared builds can still
+        # point to devices of organizations the requester does not manage.
+        candidate_firmwares = scope_to_managed(
+            build._find_related_device_firmwares(**filters),
+            request.user,
+            "device__organization",
+        )
+        candidate_firmwareless = scope_to_managed(
+            build._find_firmwareless_devices(**filters),
+            request.user,
+            "organization",
+        )
         credentialless = list(
             Device.objects.filter(
-                Q(
-                    pk__in=build._find_related_device_firmwares(**filters).values(
-                        "device_id"
-                    )
-                )
-                | Q(pk__in=build._find_firmwareless_devices(**filters).values("pk"))
+                Q(pk__in=candidate_firmwares.values("device_id"))
+                | Q(pk__in=candidate_firmwareless.values("pk"))
             )
             .exclude(pk__in=get_upgrade_connections().values("device_id"))
             .only("pk", "name")
@@ -431,6 +441,8 @@ class BuildAdmin(BaseAdmin):
                 "related_count": len(related_device_fw),
                 "firmwareless_devices": firmwareless_devices,
                 "firmwareless_count": len(firmwareless_devices),
+                # credentials are checked again at launch: keep the choice
+                "has_firmwareless": candidate_firmwareless.exists(),
                 "credentialless_devices": credentialless[:MAX_CREDENTIALLESS_DEVICES],
                 "credentialless_more": len(credentialless) > MAX_CREDENTIALLESS_DEVICES,
                 "device_change_url": f"admin:{Device._meta.app_label}_device_change",

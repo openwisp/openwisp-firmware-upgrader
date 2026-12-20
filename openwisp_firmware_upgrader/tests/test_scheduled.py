@@ -238,11 +238,13 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
     @mock.patch("openwisp_firmware_upgrader.tasks.batch_upgrade_operation.delay")
     def test_launch_fails_when_initiator_loses_org_access(self, dispatch):
         device_fw = self._create_device_firmware()
-        admin = self._create_administrator(organizations=[])
+        org = device_fw.image.build.category.organization
+        admin = self._create_administrator(organizations=[org])
         future = timezone.now() + timedelta(days=1)
         batch = device_fw.image.build.batch_upgrade(
             firmwareless=False, scheduled_at=future, initiated_by=admin
         )
+        OrganizationUser.objects.filter(user=admin, organization=org).delete()
         with time_travel(future + timedelta(seconds=1)):
             tasks.execute_scheduled_upgrades.run()
         dispatch.assert_not_called()

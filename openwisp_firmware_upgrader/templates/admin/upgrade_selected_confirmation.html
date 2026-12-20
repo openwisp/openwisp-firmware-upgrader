@@ -76,7 +76,7 @@
     <div>
       <input type="hidden" name="{{ action_checkbox_name }}" value="{{ build.pk|unlocalize }}">
       <input type="hidden" name="action" value="upgrade_selected">
-      {% if firmwareless_count or related_count %}
+      {% if firmwareless_count or related_count or form.is_bound %}
         {% if form.non_field_errors %}
           {{ form.non_field_errors }}
         {% endif %}
@@ -142,7 +142,7 @@
           name="upgrade_all"
           title="{% trans "If a device has no related firmware image information available, the system will attempt at automatically figure out what image to use based on the hardware model." %}"
           value="{% trans "Upgrade all devices" %}">
-        {% if firmwareless_count and related_count %}
+        {% if has_firmwareless and related_count %}
           <input
             type="submit"
             name="upgrade_related"

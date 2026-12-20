@@ -51,6 +51,17 @@ def get_upgrader_schema_for_device(device):
     return getattr(upgrader_class, "SCHEMA", None)
 
 
+def scope_to_managed(qs, user, lookup):
+    """
+    Restricts ``qs`` to the organizations managed by ``user``
+    (``lookup`` is the organization field); no-op without user or for superusers.
+    Shared builds target every organization, so callers must scope them.
+    """
+    if user and not user.is_superuser:
+        qs = qs.filter(**{f"{lookup}__in": user.organizations_managed})
+    return qs
+
+
 def get_upgrade_connections():
     """
     Returns the enabled SSH DeviceConnection objects whose update strategy
