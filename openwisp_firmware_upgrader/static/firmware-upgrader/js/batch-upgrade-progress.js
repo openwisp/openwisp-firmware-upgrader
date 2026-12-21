@@ -8,6 +8,7 @@ django.jQuery(function ($) {
   }
   initializeExistingBatchUpgradeOperations($);
   initializeMainProgressBar($);
+  scrollToUpgradeOperations();
   const wsHost = getFirmwareUpgraderApiHost();
   if (!wsHost) {
     // helper already printed message; skip websocket setup
@@ -29,6 +30,18 @@ django.jQuery(function ($) {
 });
 
 let batchUpgradeOperationsInitialized = false;
+
+function hasTableQueryParams() {
+  let params = new URLSearchParams(window.location.search);
+  return ["status", "organization", "q", "page"].some((name) => params.has(name));
+}
+
+function scrollToUpgradeOperations() {
+  let section = document.getElementById("upgrade-operations-section");
+  if (section && hasTableQueryParams()) {
+    section.scrollIntoView();
+  }
+}
 
 function requestCurrentBatchState(websocket) {
   if (websocket.readyState === WebSocket.OPEN) {
@@ -61,7 +74,7 @@ function initializeExistingBatchUpgradeOperations($, isRetry = false) {
       let operation = {
         status: operationStatus,
         id: operationId,
-        progress: null,
+        progress: statusCell.attr("data-operation-progress"),
       };
       renderOperationProgressBarInCell(statusCell, operation);
       processedCount++;
@@ -164,12 +177,18 @@ function updateBatchProgress(data) {
       requestCurrentBatchState(window.batchUpgradeProgressWebSocket);
     }
   }
+  let isWaiting =
+    data.status === FW_UPGRADE_STATUS.IN_PROGRESS &&
+    data.pending > 0 &&
+    data.completed + data.pending === data.total;
   let mainProgressElement = $(".batch-main-progress");
   if (mainProgressElement.length > 0) {
     let progressPercentage =
       data.total > 0 ? Math.round((data.completed / data.total) * 100) : 0;
     let showPercentageText = true;
-    let statusClass = FW_UPGRADE_CSS_CLASSES.IN_PROGRESS; // Safe default
+    let statusClass = isWaiting
+      ? FW_UPGRADE_CSS_CLASSES.PENDING
+      : FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
 
     switch (data.status) {
       case FW_UPGRADE_STATUS.SCHEDULED:
@@ -267,7 +286,9 @@ function updateBatchProgress(data) {
         displayStatus = FW_UPGRADE_DISPLAY_STATUS.COMPLETED_WITH_FAILURES;
         break;
       case FW_UPGRADE_STATUS.IN_PROGRESS:
-        displayStatus = FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS;
+        displayStatus = isWaiting
+          ? FW_UPGRADE_DISPLAY_STATUS.WAITING
+          : FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS;
         break;
       case FW_UPGRADE_STATUS.SCHEDULED:
         displayStatus = FW_UPGRADE_DISPLAY_STATUS.SCHEDULED;
@@ -290,14 +311,8 @@ function updateBatchProgress(data) {
 }
 
 function snapshotMayAddRows($) {
-  let params = new URLSearchParams(window.location.search);
-  let filtered =
-    params.has("status") ||
-    params.has("organization") ||
-    params.has("q") ||
-    params.has("page");
   let paginated = $(".pagination").length > 0;
-  return !filtered && !paginated;
+  return !hasTableQueryParams() && !paginated;
 }
 
 function updateBatchOperationProgress(data, allowAdd = true) {
@@ -322,14 +337,14 @@ function updateBatchOperationProgress(data, allowAdd = true) {
       if ("next_retry_at" in data) {
         let nextRetry =
           data.status === "pending" && data.next_retry_at
-            ? getFormattedDateTimeString(data.next_retry_at)
+            ? getFormattedDateTimeString(data.next_retry_at, owServerTimezone)
             : "";
         row.find("td.next-retry-cell").text(nextRetry);
       }
       if ("modified" in data && data.modified) {
         row
           .find("td.last-updated-cell")
-          .text(getFormattedDateTimeString(data.modified));
+          .text(getFormattedDateTimeString(data.modified, owServerTimezone));
       }
     }
   });
@@ -353,7 +368,7 @@ function addNewOperationRow(data) {
   );
   let imageDisplay = data.image_name || gettext("None");
   let modifiedTime = data.modified
-    ? getFormattedDateTimeString(data.modified)
+    ? getFormattedDateTimeString(data.modified, owServerTimezone)
     : gettext("Just now");
   // Build row using DOM attributes to prevent XSS vulnerability due to string interpolation
   let $row = $("<tr>").addClass(rowClass);
@@ -383,7 +398,7 @@ function addNewOperationRow(data) {
   if (extraColumns >= 2) {
     let nextRetry =
       data.status === "pending" && data.next_retry_at
-        ? getFormattedDateTimeString(data.next_retry_at)
+        ? getFormattedDateTimeString(data.next_retry_at, owServerTimezone)
         : "";
     $row.append($("<td>").addClass("next-retry-cell").text(nextRetry));
   }
@@ -401,19 +416,29 @@ function addNewOperationRow(data) {
 function renderOperationProgressBarInCell(statusCell, operation) {
   // Renders a visual progress bar in the given status cell based on the
   // operation's status and progress.
-  let $ = django.jQuery;
   let status = operation.status;
-  let progressPercentage = normalizeProgress(operation.progress, status);
-  statusCell.empty();
-  statusCell.append('<div class="upgrade-status-container"></div>');
-  let statusContainer = statusCell.find(".upgrade-status-container");
-  let statusClass = STATUS_TO_CSS_CLASS[status] || "";
-  if (STATUSES_WITH_FULL_PROGRESS.has(status)) {
-    progressPercentage = 100;
+  let isFinal = STATUSES_WITH_FULL_PROGRESS.has(status);
+  let progressPercentage = isFinal
+    ? 100
+    : normalizeProgress(operation.progress, status);
+  let statusClass = escapeHtml(STATUS_TO_CSS_CLASS[status] || "");
+  let label =
+    FW_UPGRADE_DISPLAY_STATUS[getKeyFromValue(FW_UPGRADE_STATUS, status)] || status;
+  if (!isFinal) {
+    label += ` ${progressPercentage}%`;
   }
-  // Per operation bars do not show percentage text to keep table rows compact
-  let progressHtml = renderProgressBarHtml(progressPercentage, statusClass, false);
-  statusContainer.html(progressHtml);
+  label = escapeHtml(label);
+  statusCell.html(`
+    <div class="upgrade-status-container">
+      <div class="upgrade-progress-bar">
+        <div class="upgrade-progress-fill ${statusClass}"
+             style="width: ${progressPercentage}%"></div>
+        <span class="upgrade-progress-text">${label}</span>
+        <span class="upgrade-progress-text on-fill ${statusClass}"
+              style="clip-path: inset(0 ${100 - progressPercentage}% 0 0)">${label}</span>
+      </div>
+    </div>
+  `);
 }
 
 function getBatchUpgradeIdFromUrl() {
@@ -465,10 +490,9 @@ function initializeMainProgressBar($) {
           showPercentageText = false;
           break;
         case FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS:
-          statusClass = FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
-          showPercentageText = true;
-          progressPercentage = 0;
-          break;
+        case FW_UPGRADE_DISPLAY_STATUS.WAITING:
+          mainProgressElement.html('<div class="loader batch-progress-loader"></div>');
+          return;
         default:
           statusClass = FW_UPGRADE_CSS_CLASSES.FAILED;
           showPercentageText = false;

@@ -70,17 +70,18 @@ See :doc:`rest-api` for the full request and response reference.
 Timezone handling
 -----------------
 
-The **Scheduled at** field is a browser-local time picker, and the page
-prints which timezone that is (for example, *Your timezone: Asia/Kolkata*)
-so there is nothing to guess. The time you pick is converted to UTC before
-it is sent, stored in UTC, and shown back to you in your own browser's
-timezone with the zone spelled out, for example ``2026-07-15 02:00
-(Asia/Kolkata)``. The REST API accepts and returns timezone-aware ISO 8601
-values and leaves the display to the client.
+The **Scheduled at** field takes the time in the server timezone (the
+``TIME_ZONE`` Django setting), and the page prints which timezone that is
+(for example, *Entered in the server timezone (Europe/Rome).*). The time
+is stored in UTC. Every date on the mass upgrade pages, including the
+scheduled time, the creation and modification dates and the upgrade
+operations table, is shown in the server timezone, for example ``22 Dec
+2026, 12:05 p.m. (Europe/Rome)``. The REST API accepts and returns
+timezone-aware ISO 8601 values and leaves the display to the client.
 
 The result is that the wall-clock time you enter is the time the upgrade
-runs in your timezone, so you never have to work an offset out by hand or
-be surprised by a batch firing hours away from when you meant.
+runs in the server timezone, so you never have to work an offset out by
+hand or be surprised by a batch firing hours away from when you meant.
 
 Conflict prevention
 -------------------

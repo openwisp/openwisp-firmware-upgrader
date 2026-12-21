@@ -1187,6 +1187,15 @@ class AbstractBatchUpgradeOperation(
         return self.upgrade_operations.filter(status="pending").count()
 
     @property
+    def is_waiting(self):
+        if self.status != "in-progress":
+            return False
+        active = self.upgrade_operations.filter(
+            status__in=("in-progress", "pending")
+        ).values_list("status", flat=True)
+        return set(active) == {"pending"}
+
+    @property
     def progress_report(self):
         stats = self.upgrade_operations.aggregate(
             completed=models.Count(

@@ -1,7 +1,6 @@
 "use strict";
 
 django.jQuery(function ($) {
-  const browserTimezone = getBrowserTimezone();
   let actionPending = false;
 
   /** Prefer server validation messages; network failures may have no JSON body. */
@@ -121,23 +120,6 @@ django.jQuery(function ($) {
     });
   }
 
-  function initializeScheduledTimeDisplay() {
-    const scheduledAt = $(".ow-scheduled-at");
-    // Without a browser timezone, keep the server-rendered value and its label.
-    if (!scheduledAt.length || !browserTimezone) {
-      return;
-    }
-    const scheduledDate = new Date(scheduledAt.data("scheduled-utc"));
-    if (isNaN(scheduledDate.getTime())) {
-      return;
-    }
-    const text = scheduledDate.toLocaleString(window.djangoLocale || undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-    scheduledAt.text(text + " (" + browserTimezone + ")");
-  }
-
   /** Initialize editable values once; Discard restores this saved-page snapshot. */
   function initializeReschedulePanel() {
     const panel = $("#batch-reschedule-form");
@@ -147,15 +129,7 @@ django.jQuery(function ($) {
     const toggle = $("#batch-reschedule-btn");
     const dateInput = panel.find('input[name="scheduled_at_0"]');
     const timeInput = panel.find('input[name="scheduled_at_1"]');
-    labelScheduleTimezone(panel, browserTimezone);
-
-    const scheduledDate = new Date(panel.data("scheduled-utc"));
-    if (browserTimezone && !isNaN(scheduledDate.getTime())) {
-      // Use the same localized format as Django's calendar widget and parser.
-      // The input is a wall-clock time; scheduled_at_tz tells the server its zone.
-      dateInput.val(scheduledDate.strftime(get_format("DATE_INPUT_FORMATS")[0]));
-      timeInput.val(scheduledDate.strftime("%H:%M"));
-    }
+    labelScheduleTimezone(panel);
     // This panel is a div, not a form. Snapshot its controls without resetting
     // Django's surrounding admin form or relying on server-time default values.
     const initialValues = panel
@@ -193,7 +167,6 @@ django.jQuery(function ($) {
       submitBatchAction(owBatchRescheduleUrl, {
         scheduled_at_0: dateInput.val() || null,
         scheduled_at_1: timeInput.val() || null,
-        scheduled_at_tz: browserTimezone,
         group: panel.find("#batch-reschedule-group").val() || null,
         location: panel.find("#batch-reschedule-location").val() || null,
         is_persistent: panel.find("#batch-reschedule-persistent").is(":checked"),
@@ -204,6 +177,5 @@ django.jQuery(function ($) {
   }
 
   initializeCancelDialog();
-  initializeScheduledTimeDisplay();
   initializeReschedulePanel();
 });

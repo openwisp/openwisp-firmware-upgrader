@@ -16,6 +16,7 @@ class ScheduledDateTimeWidget(AdminSplitDateTime):
         date_widget, time_widget = self.widgets
         date_widget.attrs["aria-label"] = _("Scheduled date")
         time_widget.attrs["aria-label"] = _("Scheduled time")
+        time_widget.format = "%H:%M"
 
 
 class FirmwareSchemaWidget(BaseJsonSchemaWidget):

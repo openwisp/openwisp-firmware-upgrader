@@ -23,6 +23,7 @@ const FW_UPGRADE_DISPLAY_STATUS = {
   COMPLETED_SUCCESSFULLY: gettext("completed successfully"),
   COMPLETED_WITH_FAILURES: gettext("completed with some failures"),
   COMPLETED_WITH_CANCELLATIONS: gettext("completed with some cancellations"),
+  WAITING: gettext("waiting for devices"),
 };
 
 // CSS class names
@@ -131,20 +132,6 @@ function normalizeProgress(operationProgress = null, status) {
   return 0;
 }
 
-// Return progress bar HTML fragment given percentage and CSS class.
-function renderProgressBarHtml(
-  progressPercentage,
-  statusClass,
-  showPercentageText = true,
-) {
-  return `
-    <div class="upgrade-progress-bar">
-      <div class="upgrade-progress-fill ${statusClass}" style="width: ${progressPercentage}%"></div>
-    </div>
-    ${showPercentageText ? `<span class="upgrade-progress-text">${progressPercentage}%</span>` : ""}
-  `;
-}
-
 function getWebSocketProtocol() {
   let protocol = "ws://";
   if (window.location.protocol === "https:") {
@@ -187,10 +174,11 @@ function getFirmwareUpgraderApiHost() {
   return owFirmwareUpgraderApiHost.host;
 }
 
-function getFormattedDateTimeString(dateTimeString) {
+function getFormattedDateTimeString(dateTimeString, timeZone) {
   let dateTime = new Date(dateTimeString);
   let locale = window.djangoLocale || "en-us";
   return dateTime.toLocaleString(locale, {
+    timeZone: timeZone || undefined,
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -224,7 +212,6 @@ if (typeof window !== "undefined") {
   window.STATUS_TO_CSS_CLASS = STATUS_TO_CSS_CLASS;
   window.STATUSES_WITH_FULL_PROGRESS = STATUSES_WITH_FULL_PROGRESS;
   window.normalizeProgress = normalizeProgress;
-  window.renderProgressBarHtml = renderProgressBarHtml;
   window.getWebSocketProtocol = getWebSocketProtocol;
   window.escapeHtml = escapeHtml;
   window.getFirmwareUpgraderApiHost = getFirmwareUpgraderApiHost;

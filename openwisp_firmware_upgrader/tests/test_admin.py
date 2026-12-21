@@ -413,11 +413,36 @@ class TestAdmin(BaseTestAdmin, TestCase):
         url = reverse(f"admin:{self.app_label}_batchupgradeoperation_changelist")
         r = self.client.get(url)
         self.assertContains(r, f"({settings.TIME_ZONE})")
-        self.assertContains(r, "field-firmwareless")
+        self.assertContains(r, "field-group")
+        self.assertContains(r, "field-location")
+        self.assertNotContains(r, "field-firmwareless")
+        self.assertNotContains(r, "field-modified")
         self.assertContains(r, "field-scheduled_at_display")
         r = self.client.get(url, {"status__exact": "scheduled"})
         self.assertContains(r, str(scheduled.pk))
         self.assertNotContains(r, str(idle.pk))
+
+    def test_batch_list_waiting_status(self):
+        self._login()
+        env = self._create_upgrade_env()
+        batch = BatchUpgradeOperation.objects.create(
+            build=env["build2"], status="in-progress"
+        )
+        operation = UpgradeOperation.objects.create(
+            device=env["d1"], image=env["image2a"], batch=batch, status="pending"
+        )
+        url = reverse(f"admin:{self.app_label}_batchupgradeoperation_changelist")
+
+        with self.subTest("only pending operations left"):
+            r = self.client.get(url)
+            self.assertContains(r, "waiting for devices")
+
+        with self.subTest("an operation is running again"):
+            operation.status = "in-progress"
+            operation.save()
+            r = self.client.get(url)
+            self.assertNotContains(r, "waiting for devices")
+            self.assertContains(r, "in progress")
 
     def test_batch_detail_schedule(self):
         self._login()

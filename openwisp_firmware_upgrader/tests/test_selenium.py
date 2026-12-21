@@ -352,6 +352,32 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             "Selecting All should display every upgrade operation.",
         )
 
+    def test_batch_upgrade_operation_clear_filters(self):
+        org, _, _, build2, _, image, device = self._set_up_env()
+        batch = BatchUpgradeOperation.objects.create(build=build2)
+        UpgradeOperation.objects.create(
+            device=device, image=image, batch=batch, status="success"
+        )
+        path = reverse(
+            f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
+            args=[batch.pk],
+        )
+        self.login()
+        self.open(f"{path}?status=success")
+        clear_link = self.find_element(By.CSS_SELECTOR, "#changelist-filter-clear a")
+        self.web_driver.execute_script("arguments[0].click();", clear_link)
+        self.wait_until(EC.staleness_of(clear_link))
+        self.wait_for_visibility(By.CSS_SELECTOR, "#result_list tbody tr")
+        self.assertTrue(
+            self.web_driver.current_url.endswith(f"{path}#upgrade-operations"),
+            "Clearing the filters should keep the table anchor without a query.",
+        )
+        self.assertEqual(
+            self.web_driver.find_elements(By.ID, "changelist-filter-clear"),
+            [],
+            "No clear button should be shown once the filters are cleared.",
+        )
+
     @patch(_mock_upgrade, return_value=True)
     def test_persistence_checkbox_propagates(self, *args):
         with patch(self._mock_connect, return_value=True):
@@ -886,9 +912,7 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
         self.assertEqual(self.web_driver.find_elements(By.ID, "batch-cancel-btn"), [])
         self._assert_no_js_errors(ignore_websockets=True)
 
-    def test_batch_schedule_uses_server_timezone_when_browser_timezone_unavailable(
-        self,
-    ):
+    def test_batch_schedule_uses_server_timezone(self):
         _, _, _, build, _, _, _ = self._set_up_env()
         scheduled = (timezone.now() + timedelta(days=1)).replace(
             second=0, microsecond=0
@@ -897,13 +921,8 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             build=build, status="scheduled", scheduled_at=scheduled
         )
         self.login()
-        # Simulate timezone detection failing before either page initializer runs.
-        script = self.web_driver.execute_cdp_cmd(
-            "Page.addScriptToEvaluateOnNewDocument",
-            {
-                "source": "Intl.DateTimeFormat = function () {"
-                "throw new Error('Timezone detection unavailable'); };"
-            },
+        self.web_driver.execute_cdp_cmd(
+            "Emulation.setTimezoneOverride", {"timezoneId": "Asia/Singapore"}
         )
         try:
             self.open(
@@ -912,33 +931,39 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
                     args=[batch.pk],
                 )
             )
+            self.hide_loading_overlay()
+            local = timezone.localtime(scheduled)
+            self.assertIn(
+                "(Europe/Rome)",
+                self.find_element(
+                    By.CSS_SELECTOR, ".field-scheduled_at_display .readonly"
+                ).text,
+            )
+            self.find_element(By.ID, "batch-reschedule-btn").click()
+            self.assertEqual(
+                self.find_element(By.CSS_SELECTOR, ".ow-schedule-tz-note").text,
+                "Entered in the server timezone (Europe/Rome).",
+            )
+            date_format = self.web_driver.execute_script(
+                "return get_format('DATE_INPUT_FORMATS')[0];"
+            )
+            date_input = self.find_element(By.NAME, "scheduled_at_0")
+            self.assertEqual(
+                date_input.get_attribute("value"), local.strftime(date_format)
+            )
+            self.assertEqual(
+                self.find_element(By.NAME, "scheduled_at_1").get_attribute("value"),
+                local.strftime("%H:%M"),
+            )
+            self.find_element(By.ID, "batch-reschedule-save").click()
+            self.wait_until(EC.staleness_of(date_input))
+            batch.refresh_from_db()
+            self.assertEqual(batch.scheduled_at, scheduled)
+            self._assert_no_js_errors(ignore_websockets=True)
         finally:
             self.web_driver.execute_cdp_cmd(
-                "Page.removeScriptToEvaluateOnNewDocument", script
+                "Emulation.setTimezoneOverride", {"timezoneId": ""}
             )
-        self.hide_loading_overlay()
-        self.find_element(By.ID, "batch-reschedule-btn").click()
-        self.assertEqual(
-            self.find_element(By.CSS_SELECTOR, ".ow-schedule-tz-note").text,
-            "Entered in the server timezone (Europe/Rome).",
-        )
-        date_format = self.web_driver.execute_script(
-            "return get_format('DATE_INPUT_FORMATS')[0];"
-        )
-        date_input = self.find_element(By.NAME, "scheduled_at_0")
-        self.assertEqual(
-            date_input.get_attribute("value"),
-            timezone.localtime(scheduled).strftime(date_format),
-        )
-        self.assertEqual(
-            self.find_element(By.NAME, "scheduled_at_1").get_attribute("value"),
-            timezone.localtime(scheduled).strftime("%H:%M:%S"),
-        )
-        self.find_element(By.ID, "batch-reschedule-save").click()
-        self.wait_until(EC.staleness_of(date_input))
-        batch.refresh_from_db()
-        self.assertEqual(batch.scheduled_at, scheduled)
-        self._assert_no_js_errors(ignore_websockets=True)
 
     def test_batch_actions_block_duplicate_requests_and_allow_retry(self):
         batch = BatchUpgradeOperation.objects.create(
@@ -1826,6 +1851,16 @@ class TestRealTimeProgress(
         self._wait_for_realtime_update(
             lambda driver: self._check_operation_progress("in-progress", "width: 50%"),
         )
+        self.assertCountEqual(
+            [
+                label.get_attribute("textContent")
+                for label in self.find_elements(
+                    By.CSS_SELECTOR,
+                    "#result_list .upgrade-progress-text:not(.on-fill)",
+                )
+            ],
+            ["in progress 50%", "in progress 10%"],
+        )
         publisher.publish_operation_progress(
             operation_id=str(operation1.pk),
             status="success",
@@ -1835,6 +1870,16 @@ class TestRealTimeProgress(
         )
         self._wait_for_realtime_update(
             lambda driver: self._check_operation_progress("success", "width: 100%"),
+        )
+        self.assertCountEqual(
+            [
+                label.get_attribute("textContent")
+                for label in self.find_elements(
+                    By.CSS_SELECTOR,
+                    "#result_list .upgrade-progress-text:not(.on-fill)",
+                )
+            ],
+            ["success", "in progress 10%"],
         )
         self._assert_no_js_errors()
 
@@ -2132,6 +2177,52 @@ class TestRealTimeProgress(
         status_field = self.find_element(By.CSS_SELECTOR, ".field-status .readonly")
         status_text = status_field.get_attribute("textContent").strip()
         self.assertIn("completed with some failures", status_text)
+        self._assert_no_js_errors()
+
+    def test_batch_waiting_status(self):
+        batch_operation = BatchUpgradeOperation.objects.create(
+            build=self.build2, status="in-progress", is_persistent=True
+        )
+        UpgradeOperation.objects.create(
+            device=self.device1,
+            image=self.image2,
+            batch=batch_operation,
+            status="success",
+            progress=100,
+        )
+        UpgradeOperation.objects.create(
+            device=self.device2,
+            image=self.image2,
+            batch=batch_operation,
+            status="pending",
+            is_persistent=True,
+        )
+        self._prepare_batch(batch_operation)
+        self.wait_until(
+            EC.text_to_be_present_in_element(
+                (By.CSS_SELECTOR, ".field-status .readonly"), "waiting for devices"
+            )
+        )
+        self.find_element(
+            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.pending"
+        )
+        publisher = BatchUpgradeProgressPublisher(batch_operation.pk)
+        publisher.publish_batch_status(
+            status="in-progress", total=2, completed=1, pending=0
+        )
+        self._wait_for_realtime_update(
+            EC.visibility_of_element_located(
+                (
+                    By.CSS_SELECTOR,
+                    ".batch-main-progress .upgrade-progress-fill.in-progress",
+                )
+            ),
+        )
+        status_text = self.find_element(
+            By.CSS_SELECTOR, ".field-status .readonly"
+        ).get_attribute("textContent")
+        self.assertIn("in progress", status_text)
+        self.assertNotIn("waiting for devices", status_text)
         self._assert_no_js_errors()
 
     def test_batch_completion_all_successful(self):
