@@ -434,7 +434,8 @@ class TestAdmin(BaseTestAdmin, TestCase):
         url = reverse(f"admin:{self.app_label}_batchupgradeoperation_changelist")
 
         with self.subTest("only pending operations left"):
-            r = self.client.get(url)
+            with self.assertNumQueries(5):
+                r = self.client.get(url)
             self.assertContains(r, "waiting for devices")
 
         with self.subTest("an operation is running again"):
@@ -443,6 +444,13 @@ class TestAdmin(BaseTestAdmin, TestCase):
             r = self.client.get(url)
             self.assertNotContains(r, "waiting for devices")
             self.assertContains(r, "in progress")
+
+        with self.subTest("batch not in progress"):
+            operation.status = "pending"
+            operation.save()
+            BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="scheduled")
+            r = self.client.get(url)
+            self.assertNotContains(r, "waiting for devices")
 
     def test_batch_detail_schedule(self):
         self._login()

@@ -1514,34 +1514,6 @@ class TestModels(TestUpgraderMixin, TestCase):
             )
             self.assertEqual(str(batch.progress_report), "2 complete, 1 pending")
 
-    def test_is_waiting(self):
-        device_fw = self._create_device_firmware()
-        batch = BatchUpgradeOperation.objects.create(
-            build=device_fw.image.build, is_persistent=True, status="in-progress"
-        )
-
-        def add_operation(status):
-            UpgradeOperation.objects.create(
-                device=device_fw.device,
-                image=device_fw.image,
-                batch=batch,
-                status=status,
-            )
-
-        add_operation("success")
-        add_operation("pending")
-
-        with self.subTest("only pending operations left"):
-            self.assertTrue(batch.is_waiting)
-
-        with self.subTest("an operation is still running"):
-            add_operation("in-progress")
-            self.assertFalse(batch.is_waiting)
-
-        with self.subTest("batch not in progress"):
-            batch.status = "scheduled"
-            self.assertFalse(batch.is_waiting)
-
     def test_pending_count_property(self):
         device_fw = self._create_device_firmware()
         batch = BatchUpgradeOperation.objects.create(
