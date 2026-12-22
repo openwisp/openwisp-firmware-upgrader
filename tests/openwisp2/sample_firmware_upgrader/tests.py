@@ -1,5 +1,7 @@
-from django.urls import reverse
+from django.test import SimpleTestCase
+from django.urls import resolve, reverse
 
+from openwisp_firmware_upgrader.api import views as api_views
 from openwisp_firmware_upgrader.swapper import load_model
 from openwisp_firmware_upgrader.tests.test_admin import TestAdmin as BaseTestAdmin
 from openwisp_firmware_upgrader.tests.test_admin import (
@@ -20,6 +22,9 @@ from openwisp_firmware_upgrader.tests.test_api import (
 from openwisp_firmware_upgrader.tests.test_api import (
     TestOrgAPIMixin as BaseTestOrgAPIMixin,
 )
+from openwisp_firmware_upgrader.tests.test_handlers import (
+    TestMonitoringSignalHandler as BaseTestMonitoringSignalHandler,
+)
 from openwisp_firmware_upgrader.tests.test_migrations import (
     TestBackfillExtractionStatusMigration as BaseTestBackfillExtractionStatusMigration,
 )
@@ -36,16 +41,33 @@ from openwisp_firmware_upgrader.tests.test_models import TestModels as BaseTestM
 from openwisp_firmware_upgrader.tests.test_models import (
     TestModelsTransaction as BaseTestModelsTransaction,
 )
+from openwisp_firmware_upgrader.tests.test_notifications import (
+    TestBatchCompletionNotification as BaseTestBatchCompletionNotification,
+)
+from openwisp_firmware_upgrader.tests.test_notifications import (
+    TestFailedPersistentUpgradeNotification as BaseTestFailedPersistentUpgradeNotification,
+)
+from openwisp_firmware_upgrader.tests.test_notifications import (
+    TestPendingUpgradeReminders as BaseTestPendingUpgradeReminders,
+)
+from openwisp_firmware_upgrader.tests.test_notifications import (
+    TestScheduledUpgradeNotifications as BaseTestScheduledUpgradeNotifications,
+)
 from openwisp_firmware_upgrader.tests.test_openwrt_upgrader import (
     TestOpenwrtUpgrader as BaseTestOpenwrtUpgrader,
 )
 from openwisp_firmware_upgrader.tests.test_private_storage import (
     TestPrivateStorage as BaseTestPrivateStorage,
 )
+from openwisp_firmware_upgrader.tests.test_scheduled import (
+    TestScheduledExecution as BaseTestScheduledExecution,
+)
 from openwisp_firmware_upgrader.tests.test_selenium import (
     TestDeviceAdmin as BaseTestDeviceAdmin,
 )
 from openwisp_firmware_upgrader.tests.test_tasks import TestTasks as BaseTestTasks
+
+from .api import views as custom_api_views
 
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
 Build = load_model("Build")
@@ -159,6 +181,32 @@ class TestTasks(BaseTestTasks):
     pass
 
 
+class TestScheduledExecution(BaseTestScheduledExecution):
+    pass
+
+
+class TestMonitoringSignalHandler(BaseTestMonitoringSignalHandler):
+    pass
+
+
+class TestPendingUpgradeReminders(BaseTestPendingUpgradeReminders):
+    pass
+
+
+class TestFailedPersistentUpgradeNotification(
+    BaseTestFailedPersistentUpgradeNotification
+):
+    pass
+
+
+class TestBatchCompletionNotification(BaseTestBatchCompletionNotification):
+    pass
+
+
+class TestScheduledUpgradeNotifications(BaseTestScheduledUpgradeNotifications):
+    pass
+
+
 class TestBuildViews(BaseTestBuildViews):
     pass
 
@@ -181,16 +229,16 @@ class TestOrgAPIMixin(BaseTestOrgAPIMixin):
 
 class TestMultiBoardReconciliationMigration(BaseTestMultiBoardReconciliationMigration):
     app_label = "sample_firmware_upgrader"
-    migrate_from = "0004_alter_firmwareimage_file"
-    migrate_to = "0010_firmwareimage_extraction_claimed_at"
-    migrate_to_dependency = "0008_backfill_extraction_status"
+    migrate_from = "0007_batchupgradeoperation_initiated_by"
+    migrate_to = "0013_firmwareimage_extraction_claimed_at"
+    migrate_to_dependency = "0011_backfill_extraction_status"
     reconciliation_migration = (
         "openwisp2.sample_firmware_upgrader.migrations."
-        "0009_backfill_board_from_hardware_map"
+        "0012_backfill_board_from_hardware_map"
     )
     backfill_migration = (
         "openwisp2.sample_firmware_upgrader.migrations."
-        "0008_backfill_extraction_status"
+        "0011_backfill_extraction_status"
     )
 
 
@@ -198,23 +246,35 @@ class TestSingleBoardReconciliationMigration(
     BaseTestSingleBoardReconciliationMigration
 ):
     app_label = "sample_firmware_upgrader"
-    migrate_from = "0004_alter_firmwareimage_file"
-    migrate_to = "0010_firmwareimage_extraction_claimed_at"
+    migrate_from = "0007_batchupgradeoperation_initiated_by"
+    migrate_to = "0013_firmwareimage_extraction_claimed_at"
     backfill_migration = (
-        "openwisp2.sample_firmware_upgrader.migrations.0008_backfill_extraction_status"
+        "openwisp2.sample_firmware_upgrader.migrations.0011_backfill_extraction_status"
     )
 
 
 class TestConvertCompatibleToTextMigration(BaseTestConvertCompatibleToTextMigration):
     app_label = "sample_firmware_upgrader"
-    migrate_from = "0006_alter_firmwareimage_board_and_more"
-    migrate_to = "0010_firmwareimage_extraction_claimed_at"
+    migrate_from = "0009_alter_firmwareimage_board_and_more"
+    migrate_to = "0013_firmwareimage_extraction_claimed_at"
 
 
 class TestBackfillExtractionStatusMigration(BaseTestBackfillExtractionStatusMigration):
     app_label = "sample_firmware_upgrader"
-    migrate_from = "0007_alter_firmwareimage_compatible_and_more"
-    migrate_to = "0008_backfill_extraction_status"
+    migrate_from = "0010_alter_firmwareimage_compatible_and_more"
+    migrate_to = "0011_backfill_extraction_status"
+
+
+class TestCustomApiViews(SimpleTestCase):
+    def test_overrides_and_fallbacks(self):
+        for url_name, view_class in (
+            ("api_build_list", custom_api_views.BuildListView),
+            ("api_category_list", api_views.CategoryListView),
+        ):
+            with self.subTest(url_name=url_name):
+                self.assertIs(
+                    resolve(reverse(f"upgrader:{url_name}")).func.cls, view_class
+                )
 
 
 # this is necessary to avoid excuting the base test suites
@@ -235,3 +295,9 @@ del BaseTestMultiBoardReconciliationMigration
 del BaseTestConvertCompatibleToTextMigration
 del BaseTestBackfillExtractionStatusMigration
 del BaseTestSingleBoardReconciliationMigration
+del BaseTestScheduledExecution
+del BaseTestMonitoringSignalHandler
+del BaseTestPendingUpgradeReminders
+del BaseTestFailedPersistentUpgradeNotification
+del BaseTestBatchCompletionNotification
+del BaseTestScheduledUpgradeNotifications

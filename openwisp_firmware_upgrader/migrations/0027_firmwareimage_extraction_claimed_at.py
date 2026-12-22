@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("firmware_upgrader", "0023_backfill_board_from_hardware_map"),
+        ("firmware_upgrader", "0026_backfill_board_from_hardware_map"),
     ]
     operations = [
         migrations.AddField(

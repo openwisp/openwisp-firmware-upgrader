@@ -27,7 +27,7 @@ within the OpenWISP architecture.
 Requirements
 ------------
 
-- Python >= 3.8
+- Python >= 3.11
 - :doc:`OpenWISP Controller (and its dependencies)
   </controller/developer/installation>` >= 1.0.0
 
@@ -141,7 +141,11 @@ SAMPLE_APP tests:
 
 .. code-block:: shell
 
-    SAMPLE_APP=1 ./runtests.py --keepdb --failfast
+    SAMPLE_APP=1 ./runtests --suite --keepdb --failfast
+
+To run a focused Django test, pass its dotted module, class, or method
+path to ``./runtests``. Run sample app tests separately because they use
+different models.
 
 .. important::
 

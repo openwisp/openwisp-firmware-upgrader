@@ -16,7 +16,7 @@ from openwisp_firmware_upgrader.swapper import load_model
 
 logger = logging.getLogger(__name__)
 
-_DISPATCH_UID = "sample_firmware_upgrader.0009_multi_board_notify"
+_DISPATCH_UID = "firmware_upgrader.0023_multi_board_notify"
 
 
 def _write_multi_board_log(FirmwareImage, image_type, boards):
@@ -47,6 +47,8 @@ def _update_single_board(FirmwareImage, image_type, board, source):
     build_ids = list(qs.values_list("build_id", flat=True))
     if not build_ids:
         return []
+    # "success", not "manually_confirmed", because this value
+    # comes from the static hardware map, not from a user confirming it
     qs.update(
         board=board,
         source=source,
@@ -89,7 +91,7 @@ def _compute_build_status(FirmwareImage, build_id, current_status):
 
 
 def _send_multi_board_notifications(app_config, affected_pks, **kwargs):
-    if app_config.name != "openwisp2.sample_firmware_upgrader":
+    if app_config.name != "openwisp_firmware_upgrader":
         return
     post_migrate.disconnect(dispatch_uid=_DISPATCH_UID)
     # this handler runs after every migration has completed, so it's safe
@@ -139,8 +141,8 @@ def _send_multi_board_notifications(app_config, affected_pks, **kwargs):
 # eventually removed, this migration must be updated first, or a fresh
 # migrate from zero will break.
 def backfill_board_from_hardware_map(apps, schema_editor):
-    FirmwareImage = apps.get_model("sample_firmware_upgrader", "FirmwareImage")
-    Build = apps.get_model("sample_firmware_upgrader", "Build")
+    FirmwareImage = apps.get_model("firmware_upgrader", "FirmwareImage")
+    Build = apps.get_model("firmware_upgrader", "Build")
     affected_pks = []
     recompute_build_ids = []
 
@@ -211,7 +213,7 @@ def backfill_board_from_hardware_map(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("sample_firmware_upgrader", "0008_backfill_extraction_status"),
+        ("firmware_upgrader", "0025_alter_firmwareimage_compatible"),
     ]
     operations = [
         migrations.RunPython(

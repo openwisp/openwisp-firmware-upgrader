@@ -1,12 +1,15 @@
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.exceptions import ValidationError
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from openwisp_users.api.mixins import FilterSerializerByOrgManaged
 from openwisp_utils.api.serializers import ValidatedModelSerializer
 
+from ..fields import NaiveSplitDateTimeField
 from ..swapper import load_model
+from ..utils import reinterpret_in_timezone
 
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
 Build = load_model("Build")
@@ -25,13 +28,6 @@ class BaseSerializer(FilterSerializerByOrgManaged, ValidatedModelSerializer):
 
 
 class CategorySerializer(BaseSerializer):
-    def validate_organization(self, value):
-        if not value and not self.context.get("request").user.is_superuser:
-            raise serializers.ValidationError(
-                _("Only superusers can create or edit shared categories")
-            )
-        return value
-
     class Meta(BaseMeta):
         model = Category
         fields = "__all__"
@@ -87,7 +83,7 @@ class FirmwareImageSerializer(BaseSerializer):
         if should_confirm:
             try:
                 instance.confirm_metadata(source=confirm_source)
-            except DjangoValidationError as e:
+            except ValidationError as e:
                 raise serializers.ValidationError(
                     detail=serializers.as_serializer_error(e)
                 )
@@ -134,16 +130,63 @@ class BuildSerializer(BaseSerializer):
         read_only_fields = BaseMeta.read_only_fields + ["status"]
 
 
+class TimezoneAwareDateTimeField(serializers.DateTimeField):
+    def enforce_timezone(self, value):
+        if timezone.is_naive(value):
+            raise serializers.ValidationError(
+                _(
+                    "The scheduled time must include a timezone offset, "
+                    "e.g. '2026-08-25T09:00:00Z'."
+                )
+            )
+        return super().enforce_timezone(value)
+
+
 class BatchUpgradeSerializer(FilterSerializerByOrgManaged, serializers.ModelSerializer):
     upgrade_all = serializers.BooleanField(required=False, default=False)
+    is_persistent = serializers.BooleanField(required=False, default=True)
+    scheduled_at = TimezoneAwareDateTimeField(required=False, allow_null=True)
 
     class Meta:
-        fields = ("upgrade_all", "group", "location")
+        fields = (
+            "upgrade_all",
+            "is_persistent",
+            "group",
+            "location",
+            "scheduled_at",
+        )
         model = BatchUpgradeOperation
         extra_kwargs = {
             "group": {"required": False, "allow_null": True},
             "location": {"required": False, "allow_null": True},
         }
+
+
+class BatchUpgradeRescheduleSerializer(BatchUpgradeSerializer):
+    upgrade_all = serializers.BooleanField(source="firmwareless", required=False)
+
+    def to_internal_value(self, data):
+        tz_name = data.get("scheduled_at_tz")
+        if tz_name is not None:
+            # Normalize split browser input before scheduled_at's ISO validation.
+            # Keep the caller's data intact, including QueryDict submissions.
+            normalized = data.copy()
+            field = NaiveSplitDateTimeField(required=False)
+            try:
+                parsed = field.clean(
+                    [data.get("scheduled_at_0"), data.get("scheduled_at_1")]
+                )
+                normalized["scheduled_at"] = (
+                    reinterpret_in_timezone(parsed, tz_name) if parsed else None
+                )
+            except ValidationError as error:
+                raise serializers.ValidationError({"error": error.messages[0]})
+            data = normalized
+        return super().to_internal_value(data)
+
+    class Meta(BatchUpgradeSerializer.Meta):
+        fields = BatchUpgradeSerializer.Meta.fields + ("build", "upgrade_options")
+        read_only_fields = ("build", "upgrade_options")
 
 
 class UpgradeOperationSerializer(serializers.ModelSerializer):
@@ -153,22 +196,39 @@ class UpgradeOperationSerializer(serializers.ModelSerializer):
             "id",
             "device",
             "image",
+            "is_persistent",
+            "retry_count",
+            "next_retry_at",
             "status",
             "log",
             "progress",
             "modified",
             "created",
         )
+        read_only_fields = ("is_persistent", "retry_count", "next_retry_at")
 
 
 class DeviceUpgradeOperationSerializer(serializers.ModelSerializer):
     class Meta:
         model = UpgradeOperation
-        fields = ("id", "device", "image", "status", "log", "progress", "modified")
+        fields = (
+            "id",
+            "device",
+            "image",
+            "is_persistent",
+            "retry_count",
+            "next_retry_at",
+            "status",
+            "log",
+            "progress",
+            "modified",
+        )
+        read_only_fields = ("is_persistent", "retry_count", "next_retry_at")
 
 
 class BatchUpgradeOperationListSerializer(BaseSerializer):
     build = BuildSerializer(read_only=True)
+    initiated_by = serializers.PrimaryKeyRelatedField(read_only=True)
 
     class Meta:
         model = BatchUpgradeOperation
@@ -191,10 +251,27 @@ class BatchUpgradeOperationSerializer(BatchUpgradeOperationListSerializer):
 
 
 class DeviceFirmwareSerializer(ValidatedModelSerializer):
+    is_persistent = serializers.BooleanField(
+        required=False, default=False, write_only=True
+    )
+
     class Meta:
         model = DeviceFirmware
-        fields = ("id", "image", "installed", "modified")
+        fields = ("id", "image", "installed", "is_persistent", "modified")
         read_only_fields = ("installed", "modified")
+
+    def create(self, validated_data):
+        is_persistent = validated_data.pop("is_persistent", False)
+        instance = DeviceFirmware(**validated_data)
+        instance.save(is_persistent=is_persistent)
+        return instance
+
+    def update(self, instance, validated_data):
+        is_persistent = validated_data.pop("is_persistent", False)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save(is_persistent=is_persistent)
+        return instance
 
     def validate(self, data):
         if not data.get("device"):

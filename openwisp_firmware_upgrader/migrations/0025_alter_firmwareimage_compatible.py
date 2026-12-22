@@ -62,7 +62,7 @@ def convert_compatible_to_json(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("firmware_upgrader", "0021_firmwareimage_remove_type_choices"),
+        ("firmware_upgrader", "0024_firmwareimage_remove_type_choices"),
     ]
 
     operations = [

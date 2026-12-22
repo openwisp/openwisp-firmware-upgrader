@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 def _queue_legacy_extractions(app_config, **kwargs):
-    if app_config.name != "openwisp_firmware_upgrader":
+    if app_config.name != "openwisp2.sample_firmware_upgrader":
         return
     post_migrate.disconnect(_queue_legacy_extractions)
     try:
@@ -48,7 +48,7 @@ def register_legacy_extraction_queueing(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("firmware_upgrader", "0018_build_status_firmwareimage_board_and_more"),
+        ("sample_firmware_upgrader", "0010_alter_firmwareimage_compatible_and_more"),
     ]
     operations = [
         migrations.RunPython(

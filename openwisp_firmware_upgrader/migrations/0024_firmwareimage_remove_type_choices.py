@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("firmware_upgrader", "0020_alter_firmwareimage_board_and_more"),
+        ("firmware_upgrader", "0023_alter_firmwareimage_board_and_more"),
     ]
 
     operations = [

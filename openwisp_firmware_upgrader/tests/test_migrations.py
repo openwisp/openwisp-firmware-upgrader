@@ -23,14 +23,14 @@ _LOCK_KEY = "firmware_upgrader.queue_unconfirmed_lock"
 
 class TestMultiBoardReconciliationMigration(TransactionTestCase):
     app_label = "firmware_upgrader"
-    migrate_from = "0017_alter_batchupgradeoperation_status"
-    migrate_to = "0024_firmwareimage_extraction_claimed_at"
-    migrate_to_dependency = "0022_alter_firmwareimage_compatible"
+    migrate_from = "0020_batchupgradeoperation_initiated_by"
+    migrate_to = "0027_firmwareimage_extraction_claimed_at"
+    migrate_to_dependency = "0025_alter_firmwareimage_compatible"
     reconciliation_migration = (
-        "openwisp_firmware_upgrader.migrations." "0023_backfill_board_from_hardware_map"
+        "openwisp_firmware_upgrader.migrations." "0026_backfill_board_from_hardware_map"
     )
     backfill_migration = (
-        "openwisp_firmware_upgrader.migrations.0019_backfill_extraction_status"
+        "openwisp_firmware_upgrader.migrations.0022_backfill_extraction_status"
     )
 
     def setUp(self):
@@ -165,10 +165,10 @@ class TestMultiBoardReconciliationMigration(TransactionTestCase):
 
 class TestSingleBoardReconciliationMigration(TransactionTestCase):
     app_label = "firmware_upgrader"
-    migrate_from = "0017_alter_batchupgradeoperation_status"
-    migrate_to = "0024_firmwareimage_extraction_claimed_at"
+    migrate_from = "0020_batchupgradeoperation_initiated_by"
+    migrate_to = "0027_firmwareimage_extraction_claimed_at"
     backfill_migration = (
-        "openwisp_firmware_upgrader.migrations.0019_backfill_extraction_status"
+        "openwisp_firmware_upgrader.migrations.0022_backfill_extraction_status"
     )
 
     def setUp(self):
@@ -230,8 +230,8 @@ class TestSingleBoardReconciliationMigration(TransactionTestCase):
 
 class TestConvertCompatibleToTextMigration(TransactionTestCase):
     app_label = "firmware_upgrader"
-    migrate_from = "0021_firmwareimage_remove_type_choices"
-    migrate_to = "0024_firmwareimage_extraction_claimed_at"
+    migrate_from = "0024_firmwareimage_remove_type_choices"
+    migrate_to = "0027_firmwareimage_extraction_claimed_at"
 
     def setUp(self):
         executor = MigrationExecutor(connection)
@@ -324,8 +324,8 @@ class TestConvertCompatibleToTextMigration(TransactionTestCase):
 
 class TestBackfillExtractionStatusMigration(TransactionTestCase):
     app_label = "firmware_upgrader"
-    migrate_from = "0017_alter_batchupgradeoperation_status"
-    migrate_to = "0019_backfill_extraction_status"
+    migrate_from = "0020_batchupgradeoperation_initiated_by"
+    migrate_to = "0022_backfill_extraction_status"
 
     def setUp(self):
         cache.delete(_LOCK_KEY)
