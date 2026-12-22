@@ -767,7 +767,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
             if value:
                 q[param_name] = value
             qs = q.urlencode()
-            query_string = f"?{qs}"
+            query_string = f"?{qs}#upgrade-operations"
             return {
                 "display": display,
                 "selected": current_value == value,

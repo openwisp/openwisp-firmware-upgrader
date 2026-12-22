@@ -351,6 +351,12 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             2,
             "Selecting All should display every upgrade operation.",
         )
+        self.assertTrue(self.web_driver.current_url.endswith("#upgrade-operations"))
+        self.assertGreater(
+            self.web_driver.execute_script("return window.scrollY;"),
+            0,
+            "Selecting All should keep the page on the upgrade operations table.",
+        )
 
     def test_batch_upgrade_operation_clear_filters(self):
         org, _, _, build2, _, image, device = self._set_up_env()

@@ -1377,7 +1377,10 @@ class TestAdmin(BaseTestAdmin, TestCase):
         )
 
         def _get_org_option(org):
-            return f'<a title="{org.name}" href="?organization={org.id}">{org.name}</a>'
+            return (
+                f'<a title="{org.name}" '
+                f'href="?organization={org.id}#upgrade-operations">{org.name}</a>'
+            )
 
         org1_option = _get_org_option(org1)
         org2_option = _get_org_option(org2)
@@ -1458,7 +1461,8 @@ class TestAdmin(BaseTestAdmin, TestCase):
             self.assertContains(
                 response,
                 (
-                    '<a class="selected" title="in progress" href="?status=in-progress">'
+                    '<a class="selected" title="in progress" '
+                    'href="?status=in-progress#upgrade-operations">'
                     "in progress</a>"
                 ),
                 html=True,
@@ -1472,10 +1476,10 @@ class TestAdmin(BaseTestAdmin, TestCase):
             response = self.client.get(url + "?q=testsearch&status=idle")
             self.assertEqual(response.status_code, 200)
             content = response.content.decode()
-            self.assertIn('href="?q=testsearch"', content)
+            self.assertIn('href="?q=testsearch#upgrade-operations"', content)
             self.assertContains(
                 response,
-                '<a title="All" href="?q=testsearch">All</a>',
+                '<a title="All" href="?q=testsearch#upgrade-operations">All</a>',
                 html=True,
             )
 
@@ -2667,13 +2671,14 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 # Organization 'All' should keep status
                 self.assertContains(
                     response,
-                    '<a title="All" href="?status=success">All</a>',
+                    '<a title="All" href="?status=success#upgrade-operations">All</a>',
                     html=True,
                 )
                 # Status 'All' should keep organization
                 self.assertContains(
                     response,
-                    f'<a title="All" href="?organization={org1.id}">All</a>',
+                    f'<a title="All" href="?organization={org1.id}#upgrade-operations">'
+                    "All</a>",
                     html=True,
                 )
 
@@ -2701,7 +2706,7 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 self.assertContains(response, "unique-test-device")
                 self.assertContains(
                     response,
-                    '<a title="All" href="?q=unique-test">All</a>',
+                    '<a title="All" href="?q=unique-test#upgrade-operations">All</a>',
                     html=True,
                 )
 
