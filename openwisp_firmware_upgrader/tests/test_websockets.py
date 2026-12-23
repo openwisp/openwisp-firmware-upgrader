@@ -786,6 +786,53 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
 
         await communicator.disconnect()
 
+    async def test_batch_snapshot_is_scoped_to_managed_organizations(self):
+        device_fw = await sync_to_async(self._create_device_firmware)()
+        org2 = await sync_to_async(self._create_org)(name="org2", slug="org2")
+        org2_device = await sync_to_async(self._create_device)(
+            name="org2-device", organization=org2, mac_address="00:11:22:33:44:66"
+        )
+        batch = await sync_to_async(BatchUpgradeOperation.objects.create)(
+            build=device_fw.image.build, status="in-progress"
+        )
+        for device in (device_fw.device, org2_device):
+            await sync_to_async(UpgradeOperation.objects.create)(
+                device=device,
+                image=device_fw.image,
+                batch=batch,
+                status="in-progress",
+            )
+        administrator = await self._create_administrator(
+            [device_fw.device.organization]
+        )
+        await sync_to_async(administrator.user_permissions.add)(
+            await sync_to_async(Permission.objects.get)(
+                codename=f"change_{BatchUpgradeOperation._meta.model_name}"
+            )
+        )
+
+        async def get_state(user):
+            communicator = await self._get_batch_upgrade_progress_communicator(
+                str(batch.pk), user=user
+            )
+            await communicator.send_json_to({"type": "request_current_state"})
+            response = await communicator.receive_json_from()
+            await communicator.disconnect()
+            return response
+
+        with self.subTest("organization manager"):
+            response = await get_state(administrator)
+            self.assertEqual(
+                [operation["device_id"] for operation in response["operations"]],
+                [str(device_fw.device.pk)],
+            )
+            self.assertEqual(response["total_rows"], 1)
+
+        with self.subTest("superuser"):
+            response = await get_state(self.superuser)
+            self.assertEqual(len(response["operations"]), 2)
+            self.assertEqual(response["total_rows"], 2)
+
     @patch(_mock_upgrade, return_value=True)
     @patch(_mock_connect, return_value=True)
     async def test_device_snapshot_includes_pending(self, *args):
