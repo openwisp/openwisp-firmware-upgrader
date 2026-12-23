@@ -335,6 +335,8 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
             self.boards
         except KeyError:
             raise ValidationError({"type": "Could not find boards for this type"})
+        if self._state.adding and self.type not in dict(FIRMWARE_IMAGE_TYPE_CHOICES):
+            raise ValidationError({"type": _("This image type is not enabled")})
 
     def delete(self, *args, **kwargs):
         super().delete(*args, **kwargs)

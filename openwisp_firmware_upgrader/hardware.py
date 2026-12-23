@@ -710,12 +710,12 @@ OPENWRT_FIRMWARE_IMAGE_MAP.update(
 if not app_settings.OPENWRT_AR71XX_ENABLED:
     for key, info in list(OPENWRT_FIRMWARE_IMAGE_MAP.items()):
         if key.startswith("ar71xx-"):
-            del OPENWRT_FIRMWARE_IMAGE_MAP[key]
             continue
+        label = info["label"]
+        for suffix in (" (OpenWrt 19.07 and later)", " (OpenWRT 19.07 and later)"):
+            label = label.replace(suffix, "")
         # copy to avoid changing the dicts of OPENWISP_CUSTOM_OPENWRT_IMAGES
-        OPENWRT_FIRMWARE_IMAGE_MAP[key] = dict(
-            info, label=info["label"].replace(" (OpenWrt 19.07 and later)", "")
-        )
+        OPENWRT_FIRMWARE_IMAGE_MAP[key] = dict(info, label=label)
 
 # OpenWrt only for now, in the future we'll merge
 # different dictionaries representing different firmwares
@@ -728,6 +728,11 @@ REVERSE_FIRMWARE_IMAGE_MAP = {}
 FIRMWARE_IMAGE_TYPE_CHOICES = []
 
 for key, info in FIRMWARE_IMAGE_MAP.items():
+    # when ar71xx is disabled, its entries are kept in FIRMWARE_IMAGE_MAP
+    # so that the boards of images uploaded before can still be found,
+    # but they can't be chosen for new images or matched to devices
+    if not app_settings.OPENWRT_AR71XX_ENABLED and key.startswith("ar71xx-"):
+        continue
     FIRMWARE_IMAGE_TYPE_CHOICES.append((key, info["label"]))
     for board in info["boards"]:
         REVERSE_FIRMWARE_IMAGE_MAP[board] = key

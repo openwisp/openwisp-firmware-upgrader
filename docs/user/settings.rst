@@ -238,6 +238,10 @@ Set this to ``False`` to remove the ``ar71xx`` image types and to remove
 the ``(OpenWrt 19.07 and later)`` suffix from the labels of the remaining
 image types.
 
+Firmware images of an ``ar71xx`` type which were uploaded before the
+setting was turned off keep working: the devices which use them can still
+be saved and upgraded, but new ``ar71xx`` images can't be uploaded.
+
 ``OPENWISP_FIRMWARE_UPGRADER_MAX_FILE_SIZE``
 --------------------------------------------
 
