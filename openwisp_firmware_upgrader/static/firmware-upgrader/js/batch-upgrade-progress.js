@@ -437,7 +437,7 @@ function renderOperationProgressBarInCell(statusCell, operation) {
         <div class="upgrade-progress-fill ${statusClass}"
              style="width: ${progressPercentage}%"></div>
         <span class="upgrade-progress-text">${label}</span>
-        <span class="upgrade-progress-text on-fill ${statusClass}"
+        <span class="upgrade-progress-text on-fill ${statusClass}" aria-hidden="true"
               style="clip-path: inset(0 ${100 - progressPercentage}% 0 0)">${label}</span>
       </div>
     </div>

@@ -469,6 +469,11 @@ class TestAdmin(BaseTestAdmin, TestCase):
         )
         r = self.client.get(url)
         self.assertContains(r, localize(localtime(due)))
+        with mock.patch(
+            "openwisp_firmware_upgrader.admin.get_language", return_value="it"
+        ):
+            r = self.client.get(url)
+        self.assertContains(r, 'window.djangoLocale = "it";')
 
     def test_batch_action_buttons(self):
         self._login()

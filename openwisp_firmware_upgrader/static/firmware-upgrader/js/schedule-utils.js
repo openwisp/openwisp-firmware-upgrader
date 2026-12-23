@@ -40,7 +40,8 @@ function showDatesInBrowserTimezone() {
     if (isNaN(date.getTime())) {
       return;
     }
-    let text = date.toLocaleString(window.djangoLocale || undefined, {
+    const locale = window.djangoLocale || document.documentElement.lang;
+    let text = date.toLocaleString(locale, {
       dateStyle: "medium",
       timeStyle: "short",
     });

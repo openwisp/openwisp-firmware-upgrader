@@ -936,6 +936,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         extra_context = extra_context or {}
+        extra_context["django_locale"] = get_language()
         obj = self.get_object(request, object_id)
         if obj:
             upgrades_qs = self.get_upgrade_operations(request, obj)
