@@ -430,7 +430,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
         batch = BatchUpgradeOperation.objects.create(
             build=env["build2"], status="in-progress"
         )
-        operation = UpgradeOperation.objects.create(
+        UpgradeOperation.objects.create(
             device=env["d1"], image=env["image2a"], batch=batch, status="pending"
         )
         url = reverse(f"admin:{self.app_label}_batchupgradeoperation_changelist")
@@ -440,16 +440,19 @@ class TestAdmin(BaseTestAdmin, TestCase):
                 r = self.client.get(url)
             self.assertContains(r, "waiting for devices")
 
-        with self.subTest("an operation is running again"):
-            operation.status = "in-progress"
-            operation.save()
+        with self.subTest("an operation is running while another is pending"):
+            running = UpgradeOperation.objects.create(
+                device=env["d2"],
+                image=env["image2b"],
+                batch=batch,
+                status="in-progress",
+            )
             r = self.client.get(url)
             self.assertNotContains(r, "waiting for devices")
             self.assertContains(r, "in progress")
 
         with self.subTest("batch not in progress"):
-            operation.status = "pending"
-            operation.save()
+            running.delete()
             BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="scheduled")
             r = self.client.get(url)
             self.assertNotContains(r, "waiting for devices")
