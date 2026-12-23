@@ -40,9 +40,56 @@ class CategoryRelationSerializer(BaseSerializer):
 
 
 class FirmwareImageSerializer(BaseSerializer):
+    CONFIRMABLE_STATUSES = (
+        FirmwareImage.STATUS_FAILED,
+        FirmwareImage.STATUS_INVALID,
+        FirmwareImage.STATUS_INCOMPLETE,
+    )
+    METADATA_FIELDS = ("board", "compatible", "target", "fw_version")
+
     def validate(self, data):
         data["build"] = self.context["view"].get_parent_queryset().get()
         return super().validate(data)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        status = getattr(self.instance, "extraction_status", None)
+        if status not in self.CONFIRMABLE_STATUSES:
+            for field in self.METADATA_FIELDS:
+                fields[field].read_only = True
+        elif (
+            status == FirmwareImage.STATUS_INCOMPLETE
+            and getattr(self.instance, "source", None) == "dtb"
+        ):
+            for field in ("board", "compatible"):
+                fields[field].read_only = True
+        if self.instance is not None:
+            fields["type"].read_only = True
+        return fields
+
+    def update(self, instance, validated_data):
+        should_confirm = (
+            instance.extraction_status in self.CONFIRMABLE_STATUSES
+            and any(field in validated_data for field in self.METADATA_FIELDS)
+        )
+        confirm_source = (
+            "manual"
+            if instance.extraction_status
+            in (FirmwareImage.STATUS_FAILED, FirmwareImage.STATUS_INVALID)
+            else None
+        )
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        if should_confirm:
+            try:
+                instance.confirm_metadata(source=confirm_source)
+            except ValidationError as e:
+                raise serializers.ValidationError(
+                    detail=serializers.as_serializer_error(e)
+                )
+        else:
+            instance.save()
+        return instance
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
@@ -64,7 +111,15 @@ class FirmwareImageSerializer(BaseSerializer):
     class Meta(BaseMeta):
         model = FirmwareImage
         fields = "__all__"
-        read_only_fields = BaseMeta.read_only_fields + ["build"]
+        read_only_fields = BaseMeta.read_only_fields + [
+            "build",
+            "extraction_status",
+            "extraction_claimed_at",
+            "failure_reason",
+            "extraction_log",
+            "compat_version",
+            "source",
+        ]
 
 
 class BuildSerializer(BaseSerializer):
@@ -73,6 +128,7 @@ class BuildSerializer(BaseSerializer):
     class Meta(BaseMeta):
         model = Build
         fields = "__all__"
+        read_only_fields = BaseMeta.read_only_fields + ["status"]
 
 
 class TimezoneAwareDateTimeField(serializers.DateTimeField):

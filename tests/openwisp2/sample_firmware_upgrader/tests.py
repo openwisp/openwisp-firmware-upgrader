@@ -25,6 +25,18 @@ from openwisp_firmware_upgrader.tests.test_api import (
 from openwisp_firmware_upgrader.tests.test_handlers import (
     TestMonitoringSignalHandler as BaseTestMonitoringSignalHandler,
 )
+from openwisp_firmware_upgrader.tests.test_migrations import (
+    TestBackfillExtractionStatusMigration as BaseTestBackfillExtractionStatusMigration,
+)
+from openwisp_firmware_upgrader.tests.test_migrations import (
+    TestConvertCompatibleToTextMigration as BaseTestConvertCompatibleToTextMigration,
+)
+from openwisp_firmware_upgrader.tests.test_migrations import (
+    TestMultiBoardReconciliationMigration as BaseTestMultiBoardReconciliationMigration,
+)
+from openwisp_firmware_upgrader.tests.test_migrations import (
+    TestSingleBoardReconciliationMigration as BaseTestSingleBoardReconciliationMigration,
+)
 from openwisp_firmware_upgrader.tests.test_models import TestModels as BaseTestModels
 from openwisp_firmware_upgrader.tests.test_models import (
     TestModelsTransaction as BaseTestModelsTransaction,
@@ -215,6 +227,44 @@ class TestOrgAPIMixin(BaseTestOrgAPIMixin):
     pass
 
 
+class TestMultiBoardReconciliationMigration(BaseTestMultiBoardReconciliationMigration):
+    app_label = "sample_firmware_upgrader"
+    migrate_from = "0007_batchupgradeoperation_initiated_by"
+    migrate_to = "0013_firmwareimage_extraction_claimed_at"
+    migrate_to_dependency = "0011_backfill_extraction_status"
+    reconciliation_migration = (
+        "openwisp2.sample_firmware_upgrader.migrations."
+        "0012_backfill_board_from_hardware_map"
+    )
+    backfill_migration = (
+        "openwisp2.sample_firmware_upgrader.migrations."
+        "0011_backfill_extraction_status"
+    )
+
+
+class TestSingleBoardReconciliationMigration(
+    BaseTestSingleBoardReconciliationMigration
+):
+    app_label = "sample_firmware_upgrader"
+    migrate_from = "0007_batchupgradeoperation_initiated_by"
+    migrate_to = "0013_firmwareimage_extraction_claimed_at"
+    backfill_migration = (
+        "openwisp2.sample_firmware_upgrader.migrations.0011_backfill_extraction_status"
+    )
+
+
+class TestConvertCompatibleToTextMigration(BaseTestConvertCompatibleToTextMigration):
+    app_label = "sample_firmware_upgrader"
+    migrate_from = "0009_alter_firmwareimage_board_and_more"
+    migrate_to = "0013_firmwareimage_extraction_claimed_at"
+
+
+class TestBackfillExtractionStatusMigration(BaseTestBackfillExtractionStatusMigration):
+    app_label = "sample_firmware_upgrader"
+    migrate_from = "0010_alter_firmwareimage_compatible_and_more"
+    migrate_to = "0011_backfill_extraction_status"
+
+
 class TestCustomApiViews(SimpleTestCase):
     def test_overrides_and_fallbacks(self):
         for url_name, view_class in (
@@ -241,6 +291,10 @@ del BaseTestCategoryViews
 del BaseTestBatchUpgradeOperationViews
 del BaseTestFirmwareImageViews
 del BaseTestOrgAPIMixin
+del BaseTestMultiBoardReconciliationMigration
+del BaseTestConvertCompatibleToTextMigration
+del BaseTestBackfillExtractionStatusMigration
+del BaseTestSingleBoardReconciliationMigration
 del BaseTestScheduledExecution
 del BaseTestMonitoringSignalHandler
 del BaseTestPendingUpgradeReminders
