@@ -192,7 +192,7 @@ class BuildBatchUpgradeView(ProtectedAPIMixin, generics.GenericAPIView):
         group = serializer.validated_data.get("group")
         location = serializer.validated_data.get("location")
         data = BatchUpgradeOperation.dry_run(
-            build=self.instance, group=group, location=location
+            build=self.instance, group=group, location=location, user=request.user
         )
         data["device_firmwares"] = [
             str(device_fw.pk) for device_fw in data["device_firmwares"]

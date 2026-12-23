@@ -675,6 +675,36 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
                 datetime.fromisoformat(expected_iso.replace("Z", "+00:00")),
             )
 
+    @patch.object(OpenWrt, "SCHEMA", None)
+    def test_mass_upgrade_confirmation_without_schema(self):
+        _, _, _, build2, _, _, _ = self._set_up_env()
+        self.login()
+        self.open(
+            reverse(f"admin:{self.firmware_app_label}_build_change", args=[build2.id])
+        )
+        self.find_element(
+            by=By.CSS_SELECTOR,
+            value='.title-wrapper .object-tools form button[type="submit"]',
+        ).click()
+        self.wait_for_presence(By.NAME, "upgrade_all")
+        for name, visible in (
+            ("upgrade_options", False),
+            ("group", True),
+            ("location", True),
+        ):
+            with self.subTest(field=name):
+                row = self.find_element(
+                    By.XPATH,
+                    f'//*[@name="{name}"]/ancestor::div[contains(@class, "form-row")]',
+                    wait_for="presence",
+                )
+                self.assertEqual(
+                    row.is_displayed(),
+                    visible,
+                    f"unexpected visibility of the {name} row",
+                )
+        self._assert_no_js_errors(ignore_websockets=True)
+
     def test_batch_reschedule_panel_widgets(self):
         org, _, _, build2, _, _, _ = self._set_up_env()
         group = self._create_device_group(organization=org)
