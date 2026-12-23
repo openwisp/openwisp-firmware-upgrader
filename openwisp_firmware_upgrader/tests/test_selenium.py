@@ -2221,3 +2221,26 @@ class TestRealTimeProgress(
         )
         self.assertEqual(len(status_containers), 2)
         self._assert_no_js_errors()
+
+    def test_batch_aborted_progress_bar(self):
+        batch = BatchUpgradeOperation.objects.create(
+            build=self.build2, status="in-progress"
+        )
+        UpgradeOperation.objects.create(
+            device=self.device1, image=self.image2, batch=batch, status="in-progress"
+        )
+        self._prepare_batch(batch)
+        publisher = BatchUpgradeProgressPublisher(batch.pk)
+        publisher.publish_batch_status(status="aborted", completed=0, total=1)
+        fill = self._wait_for_realtime_update(
+            EC.presence_of_element_located(
+                (By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.aborted")
+            )
+        )
+        self.assertIn("width: 100%", fill.get_attribute("style"))
+        self.assertFalse(
+            self.web_driver.find_elements(
+                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
+            )
+        )
+        self._assert_no_js_errors()

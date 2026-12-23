@@ -3,6 +3,7 @@ import random
 from datetime import timedelta
 from decimal import Decimal
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 
 import jsonschema
@@ -28,6 +29,8 @@ from .. import settings as app_settings
 from ..constants import (
     DEACTIVATED_DEVICE_FIRMWARE_ERROR,
     DEACTIVATED_DEVICE_UPGRADE_OPERATION_ERROR,
+    DISABLED_ORGANIZATION_FIRMWARE_ERROR,
+    DISABLED_ORGANIZATION_UPGRADE_OPERATION_ERROR,
 )
 from ..exceptions import (
     FirmwareUpgradeOptionsException,
@@ -203,6 +206,8 @@ class AbstractBuild(TimeStampedEditableModel):
         initiated_by=None,
     ):
         upgrade_options = upgrade_options or {}
+        if self.category.organization_id and not self.category.organization.is_active:
+            raise ValidationError(DISABLED_ORGANIZATION_FIRMWARE_ERROR)
         firmwareless = bool(firmwareless)
         # Check if there are any devices to upgrade with the given filters
         dry_run_result = load_model("BatchUpgradeOperation").dry_run(
@@ -241,21 +246,19 @@ class AbstractBuild(TimeStampedEditableModel):
         )
         return batch
 
-    def _find_related_device_firmwares(
-        self, select_devices=False, group=None, location=None
-    ):
+    def _find_related_device_firmwares(self, group=None, location=None):
         """
         Returns all the DeviceFirmware objects related to the firmware
         category of this build that have not been installed yet
         """
-        related = ["image"]
-        if select_devices:
-            related.append("device")
         qs = (
             load_model("DeviceFirmware")
             .objects.all()
-            .select_related(*related)
-            .filter(image__build__category_id=self.category_id)
+            .select_related("image", "device__organization")
+            .filter(
+                image__build__category_id=self.category_id,
+                device__organization__is_active=True,
+            )
             .exclude(image__build=self, installed=True)
             .exclude(device___is_deactivated=True)
             .order_by("-created")
@@ -279,6 +282,7 @@ class AbstractBuild(TimeStampedEditableModel):
         qs = Device.objects.filter(
             devicefirmware__isnull=True,
             model__in=boards,
+            organization__is_active=True,
         ).exclude(_is_deactivated=True)
         if self.category.organization_id:
             qs = qs.filter(organization_id=self.category.organization_id)
@@ -286,7 +290,7 @@ class AbstractBuild(TimeStampedEditableModel):
             qs = qs.filter(group=group)
         if location:
             qs = qs.filter(devicelocation__location=location)
-        return qs.order_by("-created")
+        return qs.select_related("organization").order_by("-created")
 
 
 def get_build_directory(instance, filename):
@@ -445,6 +449,8 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
             return
         if self.device.is_deactivated():
             raise ValidationError(DEACTIVATED_DEVICE_FIRMWARE_ERROR)
+        if not self.device.organization.is_active:
+            raise ValidationError(DISABLED_ORGANIZATION_FIRMWARE_ERROR)
         if (
             self.image.build.category.organization is not None
             and self.image.build.category.organization != self.device.organization
@@ -496,13 +502,14 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
         # if firwmare image has changed launch upgrade
         # upgrade won't be launched the first time
         if upgrade and (self.image_has_changed or not self.installed):
-            self.installed = False
-            super().save(*args, **kwargs)
-            self.create_upgrade_operation(
-                batch,
-                upgrade_options=upgrade_options or {},
-                is_persistent=is_persistent,
-            )
+            with transaction.atomic():
+                self.installed = False
+                super().save(*args, **kwargs)
+                self.create_upgrade_operation(
+                    batch,
+                    upgrade_options=upgrade_options or {},
+                    is_persistent=is_persistent,
+                )
         else:
             super().save(*args, **kwargs)
         self._update_old_image()
@@ -542,6 +549,9 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
 
         May return ``None`` if it was not possible to create the DeviceFirmware.
         """
+        if not device.is_operational():
+            return
+
         DeviceFirmware = load_model("DeviceFirmware")
         FirmwareImage = load_model("FirmwareImage")
         image_type = REVERSE_FIRMWARE_IMAGE_MAP.get(device.model)
@@ -576,6 +586,8 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
         if not instance.device.os or not instance.device.model:
             return
         if instance.device.model not in REVERSE_FIRMWARE_IMAGE_MAP:
+            return
+        if not instance.device.is_operational():
             return
 
         transaction.on_commit(partial(create_device_firmware.delay, instance.device.pk))
@@ -634,6 +646,7 @@ class AbstractBatchUpgradeOperation(
         ("success", _("completed successfully")),
         ("failed", _("completed with some failures")),
         ("cancelled", _("completed with some cancellations")),
+        ("aborted", _("aborted")),
     )
     status = models.CharField(
         max_length=12, choices=STATUS_CHOICES, default=STATUS_CHOICES[0][0]
@@ -982,6 +995,13 @@ class AbstractBatchUpgradeOperation(
             if locked is None or locked.upgradeoperation_set.exists():
                 return
             self.refresh_from_db()
+            if (
+                self.build.category.organization_id
+                and not self.build.category.organization.is_active
+            ):
+                self.status = "aborted"
+                self.save(update_fields=["status", "modified"])
+                return
             # Recovered scheduled launches may replay tasks with old options.
             # Use the saved selection for both authorization and child creation.
             if self.scheduled_at is not None or firmwareless is None:
@@ -1063,7 +1083,7 @@ class AbstractBatchUpgradeOperation(
     @staticmethod
     def dry_run(build, group=None, location=None):
         related_device_fw = build._find_related_device_firmwares(
-            select_devices=True, group=group, location=location
+            group=group, location=location
         )
         firmwareless_devices = build._find_firmwareless_devices(
             group=group, location=location
@@ -1116,22 +1136,23 @@ class AbstractBatchUpgradeOperation(
     def _launch_device_firmware(self, device_fw):
         try:
             with transaction.atomic():
+                # Reload the organization because it may have been disabled
+                # since the batch selected this device.
+                Device = swapper.load_model("config", "Device")
+                try:
+                    devices = Device.objects.select_related("organization")
+                    if self.scheduled_at is not None:
+                        devices = devices.select_for_update(of=("self",))
+                    device = devices.get(pk=device_fw.device_id)
+                except Device.DoesNotExist:
+                    logger.warning(
+                        "Skipped device %s in mass upgrade %s: device was deleted",
+                        device_fw.device_id,
+                        self,
+                    )
+                    return False
+                device_fw.device = device
                 if self.scheduled_at is not None:
-                    # Targets can appear after preflight authorization. Lock and
-                    # reload each device so its organization cannot change
-                    # between this check and committing the child operation.
-                    Device = swapper.load_model("config", "Device")
-                    try:
-                        device = Device.objects.select_for_update().get(
-                            pk=device_fw.device_id
-                        )
-                    except Device.DoesNotExist:
-                        logger.warning(
-                            "Skipped device %s in mass upgrade %s: device was deleted",
-                            device_fw.device_id,
-                            self,
-                        )
-                        return False
                     user = self.initiated_by
                     if user is None or not user.is_active:
                         return False
@@ -1139,7 +1160,6 @@ class AbstractBatchUpgradeOperation(
                         str(org_id) for org_id in user.organizations_managed
                     }:
                         return False
-                    device_fw.device = device
                 device_fw.full_clean()
                 device_fw.save(self, upgrade_options=self.upgrade_options)
         except ValidationError as error:
@@ -1244,8 +1264,7 @@ class AbstractBatchUpgradeOperation(
         if self.upgrade_operations:
             return get_upgrader_class_for_device(self.upgrade_operations[0].device)
         related_device_fw = (
-            related_device_fw
-            or self.build._find_related_device_firmwares(select_devices=True)
+            related_device_fw or self.build._find_related_device_firmwares()
         )
         if related_device_fw:
             return get_upgrader_class_for_device(related_device_fw.first().device)
@@ -1273,16 +1292,23 @@ class AbstractBatchUpgradeOperation(
 
         Status determination rules:
         - 'in-progress': If any operation is still in progress or pending
+        - 'aborted': If completed and any operation was aborted
         - 'cancelled': If completed and any operation was cancelled
-        - 'failed': If completed and any operation failed or aborted
+        - 'failed': If completed and any operation failed
         - 'success': If all operations completed successfully
         - Otherwise: Maintain current status
         """
         stats = self.get_status_stats()
+        # A device may finish flashing after its batch is aborted. Keep the
+        # batch aborted while allowing the device result to be recorded.
+        if self.status == "aborted":
+            return self.status, stats
         # Determine overall batch status based on individual operation statuses
         if stats["in_progress"] > 0 or stats["pending"] > 0:
             new_status = "in-progress"
-        elif stats["failed"] > 0 or stats["aborted"] > 0:
+        elif stats["aborted"] > 0:
+            new_status = "aborted"
+        elif stats["failed"] > 0:
             new_status = "failed"
         elif stats["cancelled"] > 0:
             new_status = "cancelled"
@@ -1362,8 +1388,11 @@ class AbstractBatchUpgradeOperation(
         """
         if (
             created
-            or instance.status not in ("success", "failed")
-            or not instance.upgradeoperation_set.exists()
+            or instance.status not in ("success", "failed", "aborted")
+            or (
+                instance.status != "aborted"
+                and not instance.upgradeoperation_set.exists()
+            )
         ):
             return
         if getattr(instance, "_previous_status", None) == instance.status:
@@ -1372,15 +1401,30 @@ class AbstractBatchUpgradeOperation(
             "batch": instance,
             "status": instance.get_status_display(),
         }
-        transaction.on_commit(
-            partial(
-                notify.send,
+        if instance.status == "aborted":
+            organization = instance.build.category.organization
+            disabled_organization = (
+                organization is not None and not organization.is_active
+            ) or instance.upgradeoperation_set.filter(
+                status="aborted", device__organization__is_active=False
+            ).exists()
+            if disabled_organization:
+                description += " " + _("An organization was disabled.")
+            if instance.upgradeoperation_set.filter(status="success").exists():
+                description += " " + _(
+                    "Some device upgrades completed before the mass upgrade stopped."
+                )
+
+        def send_completion():
+            notify.send(
                 sender=instance,
                 type="generic_message",
                 target=instance,
                 message=escape_notification_message(description),
             )
-        )
+
+        # A delivery failure must not stop organization-disable cleanup.
+        transaction.on_commit(send_completion, robust=instance.status == "aborted")
         instance._previous_status = instance.status
 
     def cancel(self):
@@ -1453,15 +1497,42 @@ class AbstractBatchUpgradeOperation(
             % {"status": self.status}
         )
 
+    @classmethod
+    def abort_for_disabled_organization(cls, sender, instance, **kwargs):
+        Organization = swapper.load_model("openwisp_users", "Organization")
+        if not Organization.objects.filter(pk=instance.pk, is_active=False).exists():
+            return
+        batches = cls.objects.filter(
+            build__category__organization_id=instance.pk,
+            status__in=("idle", "scheduled"),
+        )
+        for batch in batches.iterator():
+            with transaction.atomic():
+                updated = cls.objects.filter(
+                    pk=batch.pk, status__in=("idle", "scheduled")
+                ).update(status="aborted", modified=timezone.now())
+                if updated:
+                    batch.status = "aborted"
+                    batch.save(update_fields=["status", "modified"])
+
     def reschedule(self, **fields):
         """Applies validated schedule changes under a row lock while scheduled."""
         with transaction.atomic():
-            obj = self._meta.model.objects.select_for_update().get(pk=self.pk)
+            obj = (
+                self._meta.model.objects.select_for_update(of=("self",))
+                .select_related("build__category__organization")
+                .get(pk=self.pk)
+            )
             if obj.status != "scheduled":
                 raise ValueError(
                     _("Cannot reschedule mass upgrade with status: %(status)s")
                     % {"status": obj.status}
                 )
+            if (
+                obj.build.category.organization_id
+                and not obj.build.category.organization.is_active
+            ):
+                raise ValidationError(DISABLED_ORGANIZATION_FIRMWARE_ERROR)
             lock_category(obj.build.category_id)
             for field, value in fields.items():
                 setattr(obj, field, value)
@@ -1484,12 +1555,26 @@ class AbstractBatchUpgradeOperation(
                 try:
                     batch = (
                         cls.objects.select_for_update(of=("self",))
-                        .select_related("build")
+                        .select_related("build__category__organization")
                         .get(pk=batch_id)
                     )
                 except ObjectDoesNotExist:
                     continue
                 if batch.status != "scheduled" or batch.scheduled_at > now:
+                    continue
+                if (
+                    batch.organization_id
+                    and not batch.build.category.organization.is_active
+                ):
+                    # Disabling the organization aborts its scheduled work, even
+                    # before its devices are asynchronously deactivated.
+                    batch.status = "aborted"
+                    batch.save(update_fields=["status", "modified"])
+                    logger.info(
+                        "Aborted scheduled mass upgrade %s: organization %s is disabled.",
+                        batch.pk,
+                        batch.organization_id,
+                    )
                     continue
                 lock_category(batch.build.category_id)
                 result = cls.dry_run(
@@ -1733,8 +1818,11 @@ class AbstractUpgradeOperation(
 
     def clean(self):
         super().clean()
-        if hasattr(self, "device") and self.device and self.device.is_deactivated():
-            raise ValidationError(DEACTIVATED_DEVICE_UPGRADE_OPERATION_ERROR)
+        if hasattr(self, "device") and self.device:
+            if self.device.is_deactivated():
+                raise ValidationError(DEACTIVATED_DEVICE_UPGRADE_OPERATION_ERROR)
+            if not self.device.organization.is_active:
+                raise ValidationError(DISABLED_ORGANIZATION_UPGRADE_OPERATION_ERROR)
         self._validate_is_persistent_immutable()
 
     def _validate_is_persistent_immutable(self):
@@ -1773,7 +1861,10 @@ class AbstractUpgradeOperation(
             self.log = line
         logger.info(f"# {line}")
         if save:
-            if update_fields is None:
+            if self.status == "in-progress" and not self._state.adding:
+                if not self._save_worker_update(update_fields or ["log", "progress"]):
+                    return
+            elif update_fields is None:
                 self.save()
             else:
                 self.save(update_fields=update_fields)
@@ -1798,10 +1889,55 @@ class AbstractUpgradeOperation(
             )
         self.progress = int(progress)
         if save:
-            self.save()
+            if self.status == "in-progress" and not self._state.adding:
+                self._save_worker_update(["progress", "log"])
+            else:
+                self.save()
+
+    def _save_worker_update(self, fields):
+        # A stale worker must not restore a stopped operation or erase its log.
+        with transaction.atomic():
+            values = {field: getattr(self, field) for field in fields}
+            values["modified"] = timezone.now()
+            updated = self._meta.model.objects.filter(
+                pk=self.pk, status="in-progress"
+            ).update(**values)
+            if not updated:
+                self.refresh_from_db()
+                return False
+            self.save(update_fields=[*fields, "modified"])
+            return True
 
     def cancel(self):
         """Cancels the upgrade operation if conditions are met, atomically."""
+        self._stop("cancelled", _("Upgrade operation has been cancelled by user"))
+
+    def abort(self, reason):
+        """Stop an upgrade before flashing because a prerequisite is not met."""
+        self._stop("aborted", reason)
+
+    def begin_reflash(self):
+        """Record the start of flashing only while the organization is active."""
+        Organization = swapper.load_model("openwisp_users", "Organization")
+        # Serialize the flashing transition with organization disablement.
+        with transaction.atomic():
+            organization = Organization.objects.select_for_update().get(
+                pk=self.device.organization_id
+            )
+            if organization.is_active:
+                self.update_progress(UpgradeProgress.REFLASHING)
+        # Abort after releasing the organization lock: it can also lock the batch.
+        if not organization.is_active:
+            try:
+                self.abort(
+                    _("Upgrade aborted because the organization has been disabled.")
+                )
+            except ValueError:
+                # Another worker may have stopped it before this abort.
+                if self.status not in ("aborted", "cancelled"):
+                    raise
+
+    def _stop(self, status, reason):
         with transaction.atomic():
             # Always lock the batch before its child.
             # Reversing this order can deadlock cancellation against completion.
@@ -1819,7 +1955,7 @@ class AbstractUpgradeOperation(
                 pk=self.pk,
                 status__in=self.CANCELLABLE_STATUS,
                 progress__lt=UpgradeProgress.CANCELLATION_THRESHOLD,
-            ).update(status="cancelled", next_retry_at=None)
+            ).update(status=status, next_retry_at=None)
             if not updated:
                 # The cancellation did not succeed, check why
                 self.refresh_from_db(fields=["status", "progress"])
@@ -1840,8 +1976,58 @@ class AbstractUpgradeOperation(
             # 1. get the updated status
             # 2. get any log ling which may have been written
             #    concurrently in background workers, so we avoid overwriting
-            self.refresh_from_db()
-            self.log_line(_("Upgrade operation has been cancelled by user"))
+            self.refresh_from_db(
+                from_queryset=self._meta.model.objects.select_related(
+                    "device", "image", "batch"
+                )
+            )
+            self.log_line(reason)
+
+    @classmethod
+    def abort_for_disabled_organization(cls, sender, instance, **kwargs):
+        Organization = swapper.load_model("openwisp_users", "Organization")
+        if not Organization.objects.filter(pk=instance.pk, is_active=False).exists():
+            return
+        # A stopped batch must not interrupt a device already flashing: its
+        # upgrade must finish to avoid leaving the device with broken firmware.
+        operations = cls.objects.filter(
+            device__organization_id=instance.pk,
+            status__in=cls.CANCELLABLE_STATUS,
+            progress__lt=UpgradeProgress.CANCELLATION_THRESHOLD,
+        )
+        operations = operations.order_by("batch_id", "pk")
+        for batch_id, group in groupby(
+            operations.iterator(), key=lambda op: op.batch_id
+        ):
+            try:
+                for operation in group:
+                    operation._batch_updates_deferred = bool(batch_id)
+                    try:
+                        operation.abort(
+                            _(
+                                "Upgrade aborted because the organization has been disabled."
+                            )
+                        )
+                    except (cls.DoesNotExist, ValueError):
+                        # The worker may have finished or started flashing meanwhile.
+                        continue
+            finally:
+                if batch_id:
+                    batch = (
+                        load_model("BatchUpgradeOperation")
+                        .objects.filter(pk=batch_id)
+                        .first()
+                    )
+                    if batch:
+                        previous_status = batch.status
+                        status = batch.calculate_and_update_status()[0]
+                        if status == previous_status:
+                            # Publish updated counts even if the status did not change.
+                            batch.save(update_fields=["modified"])
+
+    @property
+    def batch_updates_deferred(self):
+        return getattr(self, "_batch_updates_deferred", False)
 
     def _calculate_next_retry(self):
         options = app_settings.PERSISTENT_RETRY_OPTIONS
@@ -1904,6 +2090,16 @@ class AbstractUpgradeOperation(
                         _("Device has been deactivated; persistent retry aborted."),
                         update_fields=["status", "log"],
                     )
+                return
+            if not operation.device.organization.is_active:
+                operation.status = "aborted"
+                operation.log_line(
+                    _(
+                        "Persistent retry aborted because the organization has been disabled."
+                    ),
+                    save=False,
+                )
+                operation._commit_result()
                 return
             if not cls.objects.filter(pk=operation_id, status="in-progress").exists():
                 return
@@ -2084,6 +2280,14 @@ class AbstractUpgradeOperation(
             )
             self._commit_result()
             return
+        if not self.device.organization.is_active:
+            self.status = "aborted"
+            self.log_line(
+                _("Upgrade aborted because the organization has been disabled."),
+                save=False,
+            )
+            self._commit_result()
+            return
         DeviceConnection = swapper.load_model("connection", "DeviceConnection")
         try:
             conn = DeviceConnection.get_working_connection(self.device)
@@ -2204,7 +2408,11 @@ class AbstractUpgradeOperation(
         super().save(*args, **kwargs)
         # when an operation is completed
         # trigger an update on the batch operation
-        if self.batch and self.status != "in-progress":
+        if (
+            self.batch
+            and self.status != "in-progress"
+            and not self.batch_updates_deferred
+        ):
             self.batch.calculate_and_update_status()
 
     @property

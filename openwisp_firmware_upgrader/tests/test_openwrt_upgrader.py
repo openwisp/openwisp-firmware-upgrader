@@ -17,7 +17,7 @@ from openwisp_controller.connection.connectors.openwrt.ssh import (
 from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
 from openwisp_controller.connection.tests.utils import SshServer
 
-from ..exceptions import UpgradeCancelled
+from ..exceptions import UpgradeAborted, UpgradeCancelled
 from ..swapper import load_model, swapper_load_model
 from ..tasks import upgrade_firmware
 from ..upgraders.openwrt import OpenWrt
@@ -1007,9 +1007,9 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         with self.assertRaises(UpgradeCancelled):
             upgrader._check_cancellation()
 
-        # Test that no exception is raised when operation is aborted
-        # (aborted is handled differently - it's set after UpgradeAborted is raised)
+        # A system abort must stop the worker just like user cancellation.
         upgrade_op.status = "aborted"
         upgrade_op.save()
-        upgrader._check_cancellation()
+        with self.assertRaises(UpgradeAborted):
+            upgrader._check_cancellation()
         ssh.disconnect()

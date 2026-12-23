@@ -84,7 +84,7 @@ The list of batch upgrade operations provides the following filters:
 
 - ``build`` (Firmware build ID)
 - ``status`` (One of: idle, scheduled, in-progress, success, failed,
-  cancelled)
+  cancelled, aborted)
 - ``is_persistent`` (true or false)
 - ``scheduled_at`` (launch time of a scheduled batch); also accepts the
   ``scheduled_at__gte`` and ``scheduled_at__lte`` range lookups
@@ -269,6 +269,12 @@ Upgrades all the devices related to the specified build ID.
 .. code-block:: text
 
     POST /api/v1/firmware-upgrader/build/{id}/upgrade/
+
+.. note::
+
+    Batch upgrades for builds belonging to disabled organizations are
+    rejected with ``403 Forbidden``. For shared builds, devices belonging
+    to disabled organizations or deactivated devices are skipped.
 
 **Optional Parameters**
 
@@ -462,6 +468,11 @@ firmware if it does not already exist.
 .. code-block:: text
 
     PUT /api/v1/firmware-upgrader/device/{device_id}/firmware/
+
+.. note::
+
+    Requests that create or update firmware for a disabled organization or
+    a deactivated device are rejected with ``403 Forbidden``.
 
 The request body accepts an optional ``is_persistent`` (boolean, default
 ``false``) flag; when enabled, the resulting upgrade keeps retrying the

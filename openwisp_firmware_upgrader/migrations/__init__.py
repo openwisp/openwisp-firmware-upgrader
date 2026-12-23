@@ -29,6 +29,10 @@ def create_permissions_for_default_groups(apps, schema_editor, app_label):
     except Group.DoesNotExist:
         return
 
+    assign_default_group_permissions(admin, operator, app_label)
+
+
+def assign_default_group_permissions(admin, operator, app_label):
     operators_read_only_admins_manage = [
         "build",
         "devicefirmware",

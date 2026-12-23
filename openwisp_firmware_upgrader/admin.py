@@ -68,8 +68,8 @@ DeviceGroup = swapper.load_model("config", "DeviceGroup")
 
 
 def scoped_group_and_location_querysets(user, organization_id):
-    groups = DeviceGroup.objects.all()
-    locations = Location.objects.all()
+    groups = DeviceGroup.objects.filter(organization__is_active=True)
+    locations = Location.objects.filter(organization__is_active=True)
     if organization_id:
         groups = groups.filter(organization_id=organization_id)
         locations = locations.filter(organization_id=organization_id)
@@ -321,6 +321,7 @@ class BuildAdmin(BaseAdmin):
             )
             # returning None will display the change list page again
             return None
+        build = queryset.first()
         upgrade_all = request.POST.get("upgrade_all")
         upgrade_related = request.POST.get("upgrade_related")
         upgrade_options = request.POST.get("upgrade_options")
@@ -329,7 +330,6 @@ class BuildAdmin(BaseAdmin):
         is_persistent = request.POST.get("is_persistent")
         scheduled_at_date = request.POST.get("scheduled_at_0")
         scheduled_at_time = request.POST.get("scheduled_at_1")
-        build = queryset.first()
         form = BatchUpgradeConfirmationForm(initial={"build": build}, user=request.user)
         # upgrade has been confirmed
         if upgrade_all or upgrade_related:
@@ -914,9 +914,13 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         if not show_actions:
             return context
         prefix = f"admin:{opts.app_label}_{opts.model_name}"
-        context["batch_reschedule_url"] = reverse(f"{prefix}_reschedule", args=[obj.pk])
         context["batch_cancel_url"] = reverse(f"{prefix}_cancel", args=[obj.pk])
-        if obj.status == "scheduled":
+        if obj.status == "scheduled" and (
+            not obj.organization_id or obj.build.category.organization.is_active
+        ):
+            context["batch_reschedule_url"] = reverse(
+                f"{prefix}_reschedule", args=[obj.pk]
+            )
             context["reschedule_form"] = BatchRescheduleForm(
                 user=request.user,
                 organization_id=obj.build.category.organization_id,
@@ -1173,7 +1177,9 @@ class DeviceUpgradeOperationForm(UpgradeOperationForm):
         super().__init__(*args, **kwargs)
 
 
-class DeviceUpgradeOperationInline(ReadonlyUpgradeOptionsMixin, UpgradeOperationInline):
+class DeviceUpgradeOperationInline(
+    DeactivatedDeviceReadOnlyMixin, ReadonlyUpgradeOptionsMixin, UpgradeOperationInline
+):
     verbose_name = _("Recent Firmware Upgrades")
     verbose_name_plural = verbose_name
     formset = DeviceUpgradeOperationFormSet

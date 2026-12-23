@@ -4,9 +4,11 @@ from unittest import mock
 
 import swapper
 from django.contrib.auth.models import Permission
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.db import connection, transaction
 from django.db.models.signals import post_save
 from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from kombu.exceptions import OperationalError
 
@@ -17,7 +19,9 @@ from .base import TestUpgraderMixin, time_travel
 UpgradeOperation = load_model("UpgradeOperation")
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
 Location = swapper.load_model("geo", "Location")
+Organization = swapper.load_model("openwisp_users", "Organization")
 OrganizationUser = swapper.load_model("openwisp_users", "OrganizationUser")
+Device = swapper.load_model("config", "Device")
 
 _upgrade_dispatch = "openwisp_firmware_upgrader.tasks.upgrade_firmware.apply_async"
 DeviceConnection = swapper.load_model("connection", "DeviceConnection")
@@ -723,7 +727,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
             if device_firmware.device_id == env["d1"].pk:
                 # Cache the old relation to ensure launch reloads persisted state.
                 self.assertEqual(device_firmware.device.organization_id, managed_org.pk)
-                type(env["d1"]).objects.filter(pk=env["d1"].pk).update(
+                Device.objects.filter(pk=env["d1"].pk).update(
                     organization=unmanaged_org
                 )
             return launch(instance, device_firmware)
@@ -901,7 +905,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
                 deleted_device.deactivate()
                 # Deactivation queues cache invalidation with this instance.
                 # Delete a fresh copy so Django doesn't clear the callback's PK.
-                type(deleted_device).objects.get(pk=deleted_device_id).delete()
+                Device.objects.get(pk=deleted_device_id).delete()
             return launch(instance, device_firmware)
 
         with mock.patch.object(
@@ -928,3 +932,173 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
             {environment["d1"].pk, environment["d2"].pk},
         )
         self.assertEqual(publish.call_count, 2)
+
+    def test_reschedule_rejects_disabled_organization(self):
+        build = self._create_build()
+        batch = self._create_scheduled_batch(build=build)
+        original_time = batch.scheduled_at
+        organization = build.category.organization
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+
+        with self.assertRaises(ValidationError):
+            batch.reschedule(scheduled_at=timezone.now() + timedelta(days=2))
+
+        batch.refresh_from_db()
+        self.assertEqual(batch.scheduled_at, original_time)
+        self.assertEqual(batch.status, "scheduled")
+
+    @mock.patch("openwisp_firmware_upgrader.tasks.batch_upgrade_operation.delay")
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_due_batch_aborted_when_organization_disabled(self, notify, dispatch):
+        device_firmware = self._create_device_firmware()
+        build = device_firmware.image.build
+        batch = self._create_scheduled_batch(build=build)
+        organization = build.category.organization
+        # Leave devices active to cover the window before asynchronous deactivation.
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+        device_firmware.device.refresh_from_db()
+        self.assertEqual(device_firmware.device.is_deactivated(), False)
+
+        with time_travel(batch.scheduled_at + timedelta(seconds=1)):
+            with mock.patch(
+                "openwisp_firmware_upgrader.base.models.logger.info"
+            ) as log:
+                tasks.execute_scheduled_upgrades.run()
+
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(batch.upgradeoperation_set.count(), 0)
+        log.assert_called_once_with(
+            "Aborted scheduled mass upgrade %s: organization %s is disabled.",
+            batch.pk,
+            organization.pk,
+        )
+        dispatch.assert_not_called()
+        notify.assert_called_once()
+        self.assertIn("organization was disabled", notify.call_args.kwargs["message"])
+
+    @mock.patch(_upgrade_dispatch)
+    def test_immediate_batch_rechecks_disabled_target_organization(self, dispatch):
+        category = self._create_category(organization=None)
+        env = self._create_upgrade_env(category=category)
+        batch = BatchUpgradeOperation.objects.create(build=env["build2"])
+        device_firmware = env["device_fw1"]
+        original_image_id = device_firmware.image_id
+        self.assertTrue(device_firmware.device.organization.is_active)
+        Organization.objects.filter(pk=device_firmware.device.organization_id).update(
+            is_active=False
+        )
+        device_firmware.image = env["image2a"]
+
+        with mock.patch("openwisp_firmware_upgrader.base.models.logger.warning") as log:
+            launched = batch._launch_device_firmware(device_firmware)
+
+        self.assertFalse(launched)
+        log.assert_called_once()
+        device_firmware.refresh_from_db()
+        self.assertEqual(device_firmware.image_id, original_image_id)
+        self.assertFalse(batch.upgradeoperation_set.exists())
+        dispatch.assert_not_called()
+
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_disabling_organization_aborts_waiting_batches(self, notify):
+        build = self._create_build()
+        organization = build.category.organization
+        scheduled = self._create_scheduled_batch(build=build)
+        queued = BatchUpgradeOperation.objects.create(build=build, status="idle")
+        firmware = self._create_device_firmware(
+            image=self._create_firmware_image(build=build)
+        )
+        operation = UpgradeOperation.objects.create(
+            device=firmware.device, image=firmware.image
+        )
+        flashing = UpgradeOperation.objects.create(
+            device=self._create_device(
+                organization=organization,
+                name="flashing-device",
+                mac_address="00:11:22:33:44:ee",
+            ),
+            image=firmware.image,
+            progress=100,
+        )
+        other = self._create_scheduled_batch(
+            build=self._create_build(
+                organization=self._create_org(name="Other organization")
+            )
+        )
+
+        with self.assertRaisesMessage(ValueError, "rollback"):
+            with transaction.atomic():
+                organization.is_active = False
+                organization.save(update_fields=["is_active"])
+                raise ValueError("rollback")
+        scheduled.refresh_from_db()
+        queued.refresh_from_db()
+        operation.refresh_from_db()
+        flashing.refresh_from_db()
+        self.assertEqual(scheduled.status, "scheduled")
+        self.assertEqual(queued.status, "idle")
+        self.assertEqual(operation.status, "in-progress")
+        self.assertEqual(flashing.status, "in-progress")
+
+        organization.refresh_from_db()
+        organization.is_active = False
+        organization.save(update_fields=["is_active"])
+        scheduled.refresh_from_db()
+        queued.refresh_from_db()
+        operation.refresh_from_db()
+        flashing.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(scheduled.status, "aborted")
+        self.assertEqual(queued.status, "aborted")
+        self.assertEqual(operation.status, "aborted")
+        self.assertIn(
+            "Upgrade aborted because the organization has been disabled.",
+            operation.log,
+        )
+        self.assertEqual(flashing.status, "in-progress")
+        self.assertEqual(other.status, "scheduled")
+        self.assertEqual(notify.call_count, 2)
+        for call in notify.call_args_list:
+            self.assertIn("organization was disabled", call.kwargs["message"])
+
+    @mock.patch("openwisp_notifications.signals.notify.send")
+    def test_disabling_organization_recalculates_each_batch_once(self, notify):
+        build = self._create_build()
+        organization = build.category.organization
+        image = self._create_firmware_image(build=build)
+        batch = BatchUpgradeOperation.objects.create(build=build, status="in-progress")
+        for index in range(3):
+            device = self._create_device(
+                organization=organization,
+                name=f"batch-device-{index}",
+                mac_address=f"00:11:22:33:99:{index:02x}",
+            )
+            UpgradeOperation.objects.create(device=device, image=image, batch=batch)
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+        get_stats = BatchUpgradeOperation.get_status_stats
+        with mock.patch.object(
+            BatchUpgradeOperation,
+            "get_status_stats",
+            autospec=True,
+            side_effect=lambda batch: get_stats(batch),
+        ) as stats, mock.patch(
+            "openwisp_firmware_upgrader.websockets."
+            "BatchUpgradeProgressPublisher.publish_operation_progress"
+        ) as progress, CaptureQueriesContext(
+            connection
+        ) as queries:
+            UpgradeOperation.abort_for_disabled_organization(
+                sender=None, instance=organization
+            )
+        self.assertLessEqual(stats.call_count, 2)
+        device_table = connection.ops.quote_name(Device._meta.db_table)
+        device_queries = [
+            query["sql"] for query in queries if f"FROM {device_table}" in query["sql"]
+        ]
+        self.assertLessEqual(len(device_queries), 1, device_queries)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "aborted")
+        self.assertEqual(batch.upgradeoperation_set.filter(status="aborted").count(), 3)
+        self.assertEqual(progress.call_count, 3)
+        notify.assert_called_once()

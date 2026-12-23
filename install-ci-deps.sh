@@ -21,3 +21,6 @@ python -m pip install -U pip wheel setuptools
 python -m pip install -U -r requirements-test.txt
 python -m pip install -U -e .
 python -m pip install -U "${DJANGO_VERSION:?Set DJANGO_VERSION to a CI matrix value}"
+# These branches provide the disabled-organization behavior required by this PR.
+python -m pip install --upgrade --force-reinstall --no-deps --no-cache-dir https://github.com/openwisp/openwisp-users/tarball/issues/522-disabled-org
+python -m pip install --upgrade --force-reinstall --no-deps --no-cache-dir https://github.com/openwisp/openwisp-controller/tarball/issues/1393-disabled-org

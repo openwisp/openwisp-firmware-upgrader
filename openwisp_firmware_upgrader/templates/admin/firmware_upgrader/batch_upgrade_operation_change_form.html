@@ -17,7 +17,7 @@
   <h2 id="batch-actions-title">{% trans "Schedule and actions" %}</h2>
 
   <div class="batch-actions-buttons">
-    {% if batch.status == "scheduled" %}
+    {% if reschedule_form %}
     <button type="button" id="batch-reschedule-btn" class="button"
             aria-expanded="false" aria-controls="batch-reschedule-form">
       {% trans "Edit schedule" %}
@@ -28,7 +28,7 @@
     </button>
   </div>
 
-  {% if batch.status == "scheduled" %}
+  {% if reschedule_form %}
   <div id="batch-reschedule-form" class="batch-reschedule-form ow-hide"
        role="region" aria-label="{% trans 'Edit schedule' %}"
        data-server-tz="{{ server_timezone }}"
