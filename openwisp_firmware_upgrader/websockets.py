@@ -114,8 +114,11 @@ class AuthenticatedWebSocketConsumer(AsyncJsonWebsocketConsumer):
         )
 
     async def disconnect(self, close_code):
-        group = getattr(self, "group_name", "<missing>")
-        channel = getattr(self, "channel_name", "<missing>")
+        group = getattr(self, "group_name", None)
+        channel = getattr(self, "channel_name", None)
+        # Rejected connections may disconnect before a group is assigned.
+        if group is None or channel is None:
+            return
         try:
             await self.channel_layer.group_discard(group, channel)
         except AttributeError:

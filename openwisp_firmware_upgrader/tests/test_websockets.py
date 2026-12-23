@@ -263,6 +263,7 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         communicator.scope["user"] = unauthenticated_user
         connected, _ = await communicator.connect()
         self.assertFalse(connected)
+        await communicator.disconnect()
 
     @patch(_mock_upgrade, return_value=True)
     @patch(_mock_connect, return_value=True)
@@ -279,6 +280,7 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         communicator.scope["user"] = self.regular_user
         connected, _ = await communicator.connect()
         self.assertFalse(connected)
+        await communicator.disconnect()
 
     @patch(_mock_upgrade, return_value=True)
     @patch(_mock_connect, return_value=True)
@@ -902,3 +904,11 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(batch_status["completed"], 0)
         self.assertEqual(batch_status["total"], 1)
         await communicator.disconnect()
+
+    async def test_disconnect_without_channel_name(self):
+        consumer = DeviceUpgradeProgressConsumer()
+        consumer.group_name = "firmware_upgrader.device-test"
+        consumer.channel_layer = MagicMock()
+        consumer.channel_layer.group_discard = AsyncMock()
+        await consumer.disconnect(1000)
+        consumer.channel_layer.group_discard.assert_not_awaited()
