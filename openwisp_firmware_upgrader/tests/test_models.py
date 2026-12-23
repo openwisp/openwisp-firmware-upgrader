@@ -1864,6 +1864,28 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
                     "only the device with an enabled connection must be queued",
                 )
 
+    @mock.patch("openwisp_firmware_upgrader.base.models.notify.send")
+    @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
+    def test_batch_reports_skipped_devices(self, dispatch, notify_send):
+        env = self._create_upgrade_env()
+        env["d1"].deviceconnection_set.update(enabled=False)
+        for firmwareless in (False, True):
+            with self.subTest(firmwareless=firmwareless):
+                notify_send.reset_mock()
+                UpgradeOperation.objects.all().delete()
+                BatchUpgradeOperation.objects.all().delete()
+                if firmwareless:
+                    DeviceFirmware.objects.all().delete()
+                env["build2"].batch_upgrade(firmwareless=firmwareless)
+                messages = [
+                    call.kwargs.get("message", "")
+                    for call in notify_send.call_args_list
+                ]
+                self.assertTrue(
+                    any("skipped" in message for message in messages),
+                    f"the skipped device must be reported, got {messages}",
+                )
+
     @mock.patch("openwisp_firmware_upgrader.base.models.upgrade_firmware.apply_async")
     def test_batch_skips_snmp_only_connection(self, dispatch):
         env = self._create_upgrade_env()

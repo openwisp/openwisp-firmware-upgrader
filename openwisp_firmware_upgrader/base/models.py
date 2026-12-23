@@ -1035,6 +1035,8 @@ class AbstractBatchUpgradeOperation(
                 self.status = "failed"
                 self.save(update_fields=["status", "modified"])
                 self._launch_without_eligible_devices()
+            else:
+                self._report_skipped_devices(firmwareless)
 
     @classmethod
     def send_pending_reminders(cls):
@@ -1193,6 +1195,54 @@ class AbstractBatchUpgradeOperation(
             "Mass upgrade %(batch)s failed to start: no selected device could "
             "be upgraded with the target build."
         ) % {"batch": self}
+        transaction.on_commit(
+            partial(
+                notify.send,
+                sender=self,
+                type="generic_message",
+                target=self,
+                message=escape_notification_message(description),
+            )
+        )
+
+    def _report_skipped_devices(self, firmwareless):
+        """
+        Devices without usable credentials get no upgrade operation: notify,
+        otherwise the batch would look like it covered every target.
+        """
+        device_ids = get_upgrade_connections().values("device_id")
+        count = (
+            scope_to_managed(
+                self.build._find_related_device_firmwares(
+                    group=self.group, location=self.location
+                ),
+                self.initiated_by,
+                "device__organization",
+            )
+            .exclude(device_id__in=device_ids)
+            .count()
+        )
+        if firmwareless:
+            count += (
+                scope_to_managed(
+                    self.build._find_firmwareless_devices(
+                        group=self.group, location=self.location
+                    ),
+                    self.initiated_by,
+                    "organization",
+                )
+                .exclude(pk__in=device_ids)
+                .count()
+            )
+        if not count:
+            return
+        description = ngettext(
+            "Mass upgrade %(batch)s skipped %(count)d device without enabled "
+            "credentials with a supported update strategy.",
+            "Mass upgrade %(batch)s skipped %(count)d devices without enabled "
+            "credentials with a supported update strategy.",
+            count,
+        ) % {"count": count, "batch": self}
         transaction.on_commit(
             partial(
                 notify.send,
