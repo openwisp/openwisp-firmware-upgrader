@@ -312,6 +312,9 @@ class TestModels(TestUpgraderMixin, TestCase):
                 new_image.full_clean()
             self.assertEqual(ctx.exception.message_dict, error)
 
+        with self.subTest("new images of other types can still be added"):
+            self._create_firmware_image(build=self._create_build(version="0.3"))
+
     def test_custom_image_type_present(self):
         t = FirmwareImage._meta.get_field("type")
         custom_images = app_settings.CUSTOM_OPENWRT_IMAGES
