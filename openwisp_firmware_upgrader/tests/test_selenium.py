@@ -358,6 +358,38 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             "Selecting All should keep the page on the upgrade operations table.",
         )
 
+    def test_batch_progress_without_websocket(self):
+        """Without the websocket an in-progress batch still shows its bar."""
+        _, _, _, build2, _, image, device = self._set_up_env()
+        batch = BatchUpgradeOperation.objects.create(build=build2, status="in-progress")
+        UpgradeOperation.objects.create(
+            device=device, image=image, batch=batch, status="in-progress"
+        )
+        self.login()
+        self.open(
+            reverse(
+                f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
+                args=[batch.pk],
+            )
+        )
+        self.wait_for_visibility(
+            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text", timeout=10
+        )
+        self.assertEqual(
+            self.find_element(
+                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
+            ).text,
+            "0%",
+        )
+        self.wait_for_presence(
+            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.in-progress"
+        )
+        self.assertEqual(
+            self.web_driver.find_elements(By.CSS_SELECTOR, ".batch-progress-loader"),
+            [],
+            "The loader should be replaced when the websocket cannot connect.",
+        )
+
     def test_batch_upgrade_operation_clear_filters(self):
         org, _, _, build2, _, image, device = self._set_up_env()
         batch = BatchUpgradeOperation.objects.create(build=build2)

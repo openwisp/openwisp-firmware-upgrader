@@ -12,6 +12,7 @@ django.jQuery(function ($) {
   const wsHost = getFirmwareUpgraderApiHost();
   if (!wsHost) {
     // helper already printed message; skip websocket setup
+    showStaticMainProgressBar($);
     return;
   }
 
@@ -107,12 +108,14 @@ function initBatchUpgradeProgressWebSockets($, batchUpgradeProgressWebSocket) {
 
   batchUpgradeProgressWebSocket.addEventListener("close", function (e) {
     batchUpgradeOperationsInitialized = false;
+    showStaticMainProgressBar($);
     if (e.code === 1006) {
       console.error("WebSocket closed");
     }
   });
 
   batchUpgradeProgressWebSocket.addEventListener("error", function (e) {
+    showStaticMainProgressBar($);
     console.error("WebSocket error occurred", e);
   });
 
@@ -451,7 +454,13 @@ function getBatchUpgradeIdFromUrl() {
   }
 }
 
-function initializeMainProgressBar($) {
+function showStaticMainProgressBar($) {
+  if ($(".batch-main-progress .batch-progress-loader").length) {
+    initializeMainProgressBar($, true);
+  }
+}
+
+function initializeMainProgressBar($, withoutLiveState) {
   let statusField = $(".field-status .readonly");
   if (statusField.length > 0) {
     if (!statusField.find(".batch-main-progress").length) {
@@ -491,8 +500,19 @@ function initializeMainProgressBar($) {
           break;
         case FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS:
         case FW_UPGRADE_DISPLAY_STATUS.WAITING:
-          mainProgressElement.html('<div class="loader batch-progress-loader"></div>');
-          return;
+          if (!withoutLiveState) {
+            mainProgressElement.html(
+              '<div class="loader batch-progress-loader"></div>',
+            );
+            return;
+          }
+          statusClass =
+            currentStatusText === FW_UPGRADE_DISPLAY_STATUS.WAITING
+              ? FW_UPGRADE_CSS_CLASSES.PENDING
+              : FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
+          showPercentageText = true;
+          progressPercentage = 0;
+          break;
         default:
           statusClass = FW_UPGRADE_CSS_CLASSES.FAILED;
           showPercentageText = false;
