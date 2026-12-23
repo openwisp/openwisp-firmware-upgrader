@@ -45,6 +45,7 @@ from .filters import (
     GroupFilter,
     LocationFilter,
 )
+from .hardware import DISABLED_FIRMWARE_IMAGE_TYPES
 from .swapper import load_model
 from .utils import get_upgrader_schema_for_device, reinterpret_in_timezone
 from .widgets import (
@@ -132,6 +133,16 @@ class FirmwareImageInline(TimeReadonlyAdminMixin, admin.StackedInline):
         if obj:
             return False
         return True
+
+    def formfield_for_choice_field(self, db_field, request, **kwargs):
+        if db_field.name == "type":
+            # disabled types are kept only for the images uploaded before
+            kwargs["choices"] = [
+                choice
+                for choice in db_field.get_choices(include_blank=True)
+                if choice[0] not in DISABLED_FIRMWARE_IMAGE_TYPES
+            ]
+        return super().formfield_for_choice_field(db_field, request, **kwargs)
 
 
 class BatchUpgradeConfirmationForm(forms.ModelForm):

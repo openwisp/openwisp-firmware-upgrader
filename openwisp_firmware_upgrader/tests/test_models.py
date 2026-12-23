@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import swapper
 from celery.exceptions import Retry
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -238,32 +239,28 @@ class TestModels(TestUpgraderMixin, TestCase):
         ar71xx_image = "ar71xx-generic-archer-c7-v1-squashfs-sysupgrade.bin"
         ath79_image = "ath79-generic-tplink_archer-c7-v1-squashfs-sysupgrade.bin"
         unifi_image = "ath79-generic-ubnt_unifi-ap-squashfs-sysupgrade.bin"
-        self.assertIn(ar71xx_image, hardware.FIRMWARE_IMAGE_MAP)
+        self.assertEqual(hardware.DISABLED_FIRMWARE_IMAGE_TYPES, frozenset())
+        reverse_map = dict(hardware.REVERSE_FIRMWARE_IMAGE_MAP)
         self._reload_hardware_with_ar71xx_disabled()
-        image_map = hardware.FIRMWARE_IMAGE_MAP
-        choices = dict(hardware.FIRMWARE_IMAGE_TYPE_CHOICES)
-        # kept so that the boards of images uploaded before can be found
-        self.assertIn(ar71xx_image, image_map)
-        self.assertEqual([key for key in choices if key.startswith("ar71xx-")], [])
+        disabled = hardware.DISABLED_FIRMWARE_IMAGE_TYPES
+        self.assertIn(ar71xx_image, disabled)
         self.assertEqual(
-            [
-                key
-                for key in hardware.REVERSE_FIRMWARE_IMAGE_MAP.values()
-                if key.startswith("ar71xx-")
-            ],
-            [],
+            disabled,
+            {key for key in hardware.FIRMWARE_IMAGE_MAP if key.startswith("ar71xx-")},
         )
+        # kept, so that the images uploaded before keep working
+        self.assertIn(ar71xx_image, hardware.FIRMWARE_IMAGE_MAP)
+        choices = dict(hardware.FIRMWARE_IMAGE_TYPE_CHOICES)
+        self.assertIn(ar71xx_image, choices)
+        self.assertEqual(hardware.REVERSE_FIRMWARE_IMAGE_MAP, reverse_map)
         self.assertEqual(choices[ath79_image], "TP-Link Archer C7 v1")
-        self.assertEqual(image_map[ath79_image]["label"], "TP-Link Archer C7 v1")
         # this label is spelled "OpenWRT"
         self.assertEqual(choices[unifi_image], "Ubiquiti UniFi AP")
-        self.assertEqual(
-            hardware.REVERSE_FIRMWARE_IMAGE_MAP["tplink,archer-c7-v1"], ath79_image
-        )
 
     def test_openwrt_ar71xx_disabled_existing_image(self):
         image = self._create_firmware_image(type=self.image_type)
         self.assertTrue(image.type.startswith("ar71xx-"))
+        other_image = self._create_firmware_image(build=image.build)
         device = self._create_device(
             organization=image.build.category.organization, model=image.boards[0]
         )
@@ -271,27 +268,26 @@ class TestModels(TestUpgraderMixin, TestCase):
         device_fw = self._create_device_firmware(image=image, device=device)
         self._reload_hardware_with_ar71xx_disabled()
         for name in (
+            "DISABLED_FIRMWARE_IMAGE_TYPES",
             "FIRMWARE_IMAGE_MAP",
-            "FIRMWARE_IMAGE_TYPE_CHOICES",
             "REVERSE_FIRMWARE_IMAGE_MAP",
         ):
             patcher = mock.patch.object(base_models, name, getattr(hardware, name))
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.assertNotIn(device.model, hardware.REVERSE_FIRMWARE_IMAGE_MAP)
 
-        with self.subTest("device firmware can still be saved"):
+        with self.subTest("existing image and device firmware are still valid"):
+            image.full_clean()
             device_fw.refresh_from_db()
             device_fw.full_clean()
             device_fw.save(upgrade=False)
 
-        with self.subTest("image can still be chosen for the device"):
-            self.assertIn(
-                image,
-                DeviceFirmware.get_image_queryset_for_device(
-                    device, device_firmware=device_fw
-                ),
+        with self.subTest("only compatible images can be chosen for the device"):
+            queryset = DeviceFirmware.get_image_queryset_for_device(
+                device, device_firmware=device_fw
             )
+            self.assertIn(image, queryset)
+            self.assertNotIn(other_image, queryset)
 
         with self.subTest("mass upgrade still finds the device"):
             device_fw.delete()
@@ -301,13 +297,20 @@ class TestModels(TestUpgraderMixin, TestCase):
                 image.build.batch_upgrade(firmwareless=True)
             self.assertEqual(len(callbacks), 1)
 
-        with self.subTest("new ar71xx image is rejected"):
+        with self.subTest("new ar71xx images are rejected"):
+            build = self._create_build(version="0.2")
+            error = {"type": ["This image type is not enabled"]}
+            with self.assertRaises(ValidationError) as ctx:
+                self._create_firmware_image(build=build, type=image.type)
+            self.assertEqual(ctx.exception.message_dict, error)
+            # also when the type is detected from the file name
             new_image = FirmwareImage(
-                build=self._create_build(version="0.2"), type=image.type
+                build=build,
+                file=SimpleUploadedFile(f"openwrt-{image.type}", b"image\n"),
             )
             with self.assertRaises(ValidationError) as ctx:
-                new_image.clean()
-            self.assertIn("type", ctx.exception.message_dict)
+                new_image.full_clean()
+            self.assertEqual(ctx.exception.message_dict, error)
 
     def test_custom_image_type_present(self):
         t = FirmwareImage._meta.get_field("type")

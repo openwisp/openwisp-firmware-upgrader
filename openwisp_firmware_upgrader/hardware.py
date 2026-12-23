@@ -722,17 +722,21 @@ if not app_settings.OPENWRT_AR71XX_ENABLED:
 # eg: AirOS, Raspbian
 FIRMWARE_IMAGE_MAP = OPENWRT_FIRMWARE_IMAGE_MAP
 
+# Image types which can't be used for new firmware images: they are still
+# in FIRMWARE_IMAGE_MAP, in the choices and in REVERSE_FIRMWARE_IMAGE_MAP,
+# so that the images uploaded before they were disabled keep working
+DISABLED_FIRMWARE_IMAGE_TYPES = frozenset(
+    key
+    for key in FIRMWARE_IMAGE_MAP
+    if not app_settings.OPENWRT_AR71XX_ENABLED and key.startswith("ar71xx-")
+)
+
 # Allows getting type from image board
 REVERSE_FIRMWARE_IMAGE_MAP = {}
 # Choices used in model
 FIRMWARE_IMAGE_TYPE_CHOICES = []
 
 for key, info in FIRMWARE_IMAGE_MAP.items():
-    # when ar71xx is disabled, its entries are kept in FIRMWARE_IMAGE_MAP
-    # so that the boards of images uploaded before can still be found,
-    # but they can't be chosen for new images or matched to devices
-    if not app_settings.OPENWRT_AR71XX_ENABLED and key.startswith("ar71xx-"):
-        continue
     FIRMWARE_IMAGE_TYPE_CHOICES.append((key, info["label"]))
     for board in info["boards"]:
         REVERSE_FIRMWARE_IMAGE_MAP[board] = key

@@ -38,6 +38,7 @@ from ..exceptions import (
     UpgradeNotNeeded,
 )
 from ..hardware import (
+    DISABLED_FIRMWARE_IMAGE_TYPES,
     FIRMWARE_IMAGE_MAP,
     FIRMWARE_IMAGE_TYPE_CHOICES,
     REVERSE_FIRMWARE_IMAGE_MAP,
@@ -335,7 +336,7 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
             self.boards
         except KeyError:
             raise ValidationError({"type": "Could not find boards for this type"})
-        if self._state.adding and self.type not in dict(FIRMWARE_IMAGE_TYPE_CHOICES):
+        if self._state.adding and self.type in DISABLED_FIRMWARE_IMAGE_TYPES:
             raise ValidationError({"type": _("This image type is not enabled")})
 
     def delete(self, *args, **kwargs):
