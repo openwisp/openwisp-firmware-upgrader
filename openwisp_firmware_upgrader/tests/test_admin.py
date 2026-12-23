@@ -154,6 +154,26 @@ class TestAdmin(BaseTestAdmin, TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, "Launch mass upgrade operation")
 
+    def test_build_admin_ar71xx_disabled(self):
+        self._login()
+        ar71xx_type = REVERSE_FIRMWARE_IMAGE_MAP["YunCore XD3200"]
+        ar71xx_option = f'<option value="{ar71xx_type}">'
+        ath79_option = f'<option value="{self.TPLINK_4300_IMAGE}">'
+        path = reverse(f"admin:{self.app_label}_build_add")
+
+        with self.subTest("ar71xx types are offered with the default setting"):
+            r = self.client.get(path)
+            self.assertContains(r, ar71xx_option)
+
+        with self.subTest("disabled types are not offered for new images"):
+            with mock.patch(
+                "openwisp_firmware_upgrader.admin.DISABLED_FIRMWARE_IMAGE_TYPES",
+                frozenset([ar71xx_type]),
+            ):
+                r = self.client.get(path)
+            self.assertNotContains(r, ar71xx_option)
+            self.assertContains(r, ath79_option)
+
     def test_upgrade_selected_error(self):
         self._login()
         b1 = self._create_build()

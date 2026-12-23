@@ -707,10 +707,29 @@ OPENWRT_FIRMWARE_IMAGE_MAP.update(
     )
 )
 
+if not app_settings.OPENWRT_AR71XX_ENABLED:
+    for key, info in list(OPENWRT_FIRMWARE_IMAGE_MAP.items()):
+        if key.startswith("ar71xx-"):
+            continue
+        label = info["label"]
+        for suffix in (" (OpenWrt 19.07 and later)", " (OpenWRT 19.07 and later)"):
+            label = label.replace(suffix, "")
+        # copy to avoid changing the dicts of OPENWISP_CUSTOM_OPENWRT_IMAGES
+        OPENWRT_FIRMWARE_IMAGE_MAP[key] = dict(info, label=label)
+
 # OpenWrt only for now, in the future we'll merge
 # different dictionaries representing different firmwares
 # eg: AirOS, Raspbian
 FIRMWARE_IMAGE_MAP = OPENWRT_FIRMWARE_IMAGE_MAP
+
+# Image types which can't be used for new firmware images: they are still
+# in FIRMWARE_IMAGE_MAP, in the choices and in REVERSE_FIRMWARE_IMAGE_MAP,
+# so that the images uploaded before they were disabled keep working
+DISABLED_FIRMWARE_IMAGE_TYPES = frozenset(
+    key
+    for key in FIRMWARE_IMAGE_MAP
+    if not app_settings.OPENWRT_AR71XX_ENABLED and key.startswith("ar71xx-")
+)
 
 # Allows getting type from image board
 REVERSE_FIRMWARE_IMAGE_MAP = {}
