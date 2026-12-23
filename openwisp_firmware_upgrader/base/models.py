@@ -348,6 +348,23 @@ class AbstractBuild(TimeStampedEditableModel):
             qs = qs.filter(devicelocation__location=location)
         return qs.order_by("-created")
 
+    @classmethod
+    def image_post_delete_handler(cls, sender, instance, origin, using, **kwargs):
+        # A parent cascade also deletes the build itself
+        if (
+            not isinstance(origin, sender)
+            and getattr(origin, "model", None) is not sender
+        ):
+            return
+        build_id = instance.build_id
+
+        def update_build_status():
+            build = cls.objects.filter(pk=build_id).first()
+            if build is not None:
+                build.update_extraction_status()
+
+        transaction.on_commit(update_build_status, using=using)
+
     def update_extraction_status(self):
         Build = load_model("Build")
         FirmwareImage = load_model("FirmwareImage")

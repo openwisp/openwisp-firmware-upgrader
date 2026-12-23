@@ -114,6 +114,7 @@ class FirmwareImageSerializer(BaseSerializer):
         read_only_fields = BaseMeta.read_only_fields + [
             "build",
             "extraction_status",
+            "extraction_claimed_at",
             "failure_reason",
             "extraction_log",
             "compat_version",

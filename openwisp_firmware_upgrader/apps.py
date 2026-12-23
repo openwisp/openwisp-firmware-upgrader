@@ -2,7 +2,7 @@ import logging
 
 from celery.signals import worker_ready
 from django.core.cache import cache
-from django.db.models.signals import post_save, pre_delete
+from django.db.models.signals import post_delete, post_save, pre_delete
 from django.utils.translation import gettext_lazy as _
 from swapper import get_model_name, load_model
 
@@ -144,6 +144,11 @@ class FirmwareUpdaterConfig(ApiAppConfig):
             FirmwareImage.organization_pre_delete_handler,
             sender=Organization,
             dispatch_uid="organization.pre_delete.firmware_files",
+        )
+        post_delete.connect(
+            Build.image_post_delete_handler,
+            sender=FirmwareImage,
+            dispatch_uid="firmware_image.post_delete.update_build_status",
         )
         pre_delete.connect(
             BatchUpgradeOperation.fail_scheduled_on_target_delete,

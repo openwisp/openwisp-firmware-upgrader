@@ -1799,6 +1799,13 @@ class TestFirmwareImageViews(TestAPIUpgraderMixin, TestCase):
         image.refresh_from_db()
         self.assertEqual(image.type, original_type)
 
+    def test_firmware_patch_extraction_claimed_at_is_read_only(self):
+        serializer = FirmwareImageSerializer(instance=FirmwareImage(), partial=True)
+        data = serializer.to_internal_value(
+            {"extraction_claimed_at": timezone.now().isoformat()}
+        )
+        self.assertNotIn("extraction_claimed_at", data)
+
     def test_firmware_patch_confirms_failed_metadata(self):
         image = self._create_firmware_image()
         FirmwareImage.objects.filter(pk=image.pk).update(

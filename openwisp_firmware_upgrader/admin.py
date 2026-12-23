@@ -12,6 +12,7 @@ from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import InvalidPage, Paginator
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
 from django.forms.formsets import DELETION_FIELD_NAME
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -298,6 +299,18 @@ class FirmwareImageAdmin(BaseAdmin):
 
     class Media:
         css = {"all": ["firmware-upgrader/css/extraction-status.css"]}
+
+    @transaction.atomic
+    def delete_queryset(self, request, queryset):
+        # Keep the selected images' file paths stable until they are deleted
+        image_ids = list(
+            self.model.objects.select_for_update()
+            .filter(pk__in=queryset.values("pk"))
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        self.model.schedule_firmware_file_deletion(pk__in=image_ids)
+        super().delete_queryset(request, self.model.objects.filter(pk__in=image_ids))
 
     def get_readonly_fields(self, request, obj=None):
         readonly = list(self.readonly_fields)

@@ -906,10 +906,13 @@ class TestReadKernelFromTar(TestCase):
         payload = DTB_MAGIC + b"\x00" * 60
         path = self._write_tar([("sysupgrade-kernel", payload)])
         try:
-            result = OpenWrtMetadataExtractor(path)._read_kernel_from_tar()
+            with mock.patch.object(tarfile, "open", wraps=tarfile.open) as mock_open:
+                result = OpenWrtMetadataExtractor(path)._read_kernel_from_tar()
         finally:
             os.unlink(path)
         self.assertEqual(result, payload)
+        mock_open.assert_called_once()
+        self.assertEqual(mock_open.call_args.kwargs.get("mode"), "r:")
 
     def test_iterates_tar_members_without_materializing_full_list(self):
         payload = DTB_MAGIC + b"\x00" * 60

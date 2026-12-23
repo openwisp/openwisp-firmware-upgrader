@@ -468,7 +468,8 @@ class OpenWrtMetadataExtractor(BaseMetadataExtractor):
                 break
         tar_bytes = decompressed if decompressed is not None else raw
         try:
-            with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tf:
+            # Keep decompression within the limits enforced above
+            with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
                 for member in tf:
                     name = member.name.lower()
                     if "kernel" in name or name.endswith(".bin"):

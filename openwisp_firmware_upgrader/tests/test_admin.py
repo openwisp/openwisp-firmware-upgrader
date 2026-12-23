@@ -993,6 +993,81 @@ class TestAdmin(BaseTestAdmin, TestCase):
         self.assertEqual(image.build.status, Build.BUILD_STATUS_ANALYZING)
         mocked_delay.assert_called_once_with(str(image.pk))
 
+    def test_firmware_image_bulk_delete_removes_files(self):
+        self._login()
+        build = self._create_build()
+        image = self._create_firmware_image(build=build)
+        other_image = self._create_firmware_image(
+            build=build, type=self.TPLINK_4300_IL_IMAGE
+        )
+        unselected = self._create_firmware_image(
+            build=self._create_build(version="0.2")
+        )
+        image_ids = [image.pk, other_image.pk]
+        file_names = [image.file.name, other_image.file.name]
+        storage = image.file.storage
+        url = reverse(f"admin:{self.app_label}_firmwareimage_changelist")
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                url,
+                {
+                    "action": "delete_selected",
+                    ACTION_CHECKBOX_NAME: [str(pk) for pk in image_ids],
+                    "post": "yes",
+                },
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertFalse(FirmwareImage.objects.filter(pk__in=image_ids).exists())
+            for file_name in file_names:
+                self.assertTrue(storage.exists(file_name))
+        for file_name in file_names:
+            self.assertFalse(storage.exists(file_name))
+        self.assertTrue(FirmwareImage.objects.filter(pk=unselected.pk).exists())
+        self.assertTrue(storage.exists(unselected.file.name))
+
+    def test_firmware_image_delete_updates_build_status(self):
+        self._login()
+        for from_inline in (True, False):
+            with self.subTest(from_inline=from_inline):
+                build = self._create_build(version="0.1" if from_inline else "0.2")
+                remaining = self._create_firmware_image(build=build)
+                failed = self._create_firmware_image(
+                    build=build,
+                    type=self.TPLINK_4300_IL_IMAGE,
+                    extraction_status=FirmwareImage.STATUS_FAILED,
+                )
+                build.update_extraction_status()
+                if from_inline:
+                    url = reverse(
+                        f"admin:{self.app_label}_build_change", args=[build.pk]
+                    )
+                    data = {
+                        "category": str(build.category_id),
+                        "version": build.version,
+                        "firmwareimage_set-TOTAL_FORMS": 2,
+                        "firmwareimage_set-INITIAL_FORMS": 2,
+                        "firmwareimage_set-0-id": str(remaining.pk),
+                        "firmwareimage_set-1-id": str(failed.pk),
+                        "firmwareimage_set-1-DELETE": "on",
+                        "_save": "Save",
+                    }
+                else:
+                    url = reverse(f"admin:{self.app_label}_firmwareimage_changelist")
+                    data = {
+                        "action": "delete_selected",
+                        ACTION_CHECKBOX_NAME: [str(failed.pk)],
+                        "post": "yes",
+                    }
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.client.post(url, data)
+                    self.assertEqual(response.status_code, 302)
+                    build.refresh_from_db()
+                    self.assertEqual(build.status, Build.BUILD_STATUS_FAILED)
+                self.assertFalse(FirmwareImage.objects.filter(pk=failed.pk).exists())
+                self.assertTrue(FirmwareImage.objects.filter(pk=remaining.pk).exists())
+                build.refresh_from_db()
+                self.assertEqual(build.status, Build.BUILD_STATUS_SUCCESS)
+
     def test_re_extract_metadata_action_multiple(self):
         self._login()
         build = self._create_build()
