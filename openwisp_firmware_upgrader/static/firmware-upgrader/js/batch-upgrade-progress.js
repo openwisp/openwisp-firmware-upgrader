@@ -188,7 +188,7 @@ function updateBatchProgress(data) {
   if (mainProgressElement.length > 0) {
     let progressPercentage =
       data.total > 0 ? Math.round((data.completed / data.total) * 100) : 0;
-    let showPercentageText = true;
+    let showPercentageText = !isWaiting || progressPercentage > 0;
     let statusClass = isWaiting
       ? FW_UPGRADE_CSS_CLASSES.PENDING
       : FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
@@ -499,17 +499,13 @@ function initializeMainProgressBar($, withoutLiveState) {
           showPercentageText = false;
           break;
         case FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS:
-        case FW_UPGRADE_DISPLAY_STATUS.WAITING:
           if (!withoutLiveState) {
             mainProgressElement.html(
               '<div class="loader batch-progress-loader"></div>',
             );
             return;
           }
-          statusClass =
-            currentStatusText === FW_UPGRADE_DISPLAY_STATUS.WAITING
-              ? FW_UPGRADE_CSS_CLASSES.PENDING
-              : FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
+          statusClass = FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
           showPercentageText = true;
           progressPercentage = 0;
           break;

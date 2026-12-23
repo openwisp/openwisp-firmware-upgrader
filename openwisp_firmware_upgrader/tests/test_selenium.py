@@ -2244,7 +2244,24 @@ class TestRealTimeProgress(
         self.find_element(
             By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.pending"
         )
+        self.assertEqual(
+            self.find_element(
+                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
+            ).text,
+            "50%",
+        )
         publisher = BatchUpgradeProgressPublisher(batch_operation.pk)
+        publisher.publish_batch_status(
+            status="in-progress", total=2, completed=0, pending=2
+        )
+        self._wait_for_realtime_update(
+            lambda driver: not driver.find_elements(
+                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
+            ),
+        )
+        self.wait_for_presence(
+            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.pending"
+        )
         publisher.publish_batch_status(
             status="in-progress", total=2, completed=1, pending=0
         )
