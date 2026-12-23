@@ -2297,69 +2297,6 @@ class TestRealTimeProgress(
         self.assertIn("completed with some failures", status_text)
         self._assert_no_js_errors()
 
-    def test_batch_waiting_status(self):
-        batch_operation = BatchUpgradeOperation.objects.create(
-            build=self.build2, status="in-progress", is_persistent=True
-        )
-        UpgradeOperation.objects.create(
-            device=self.device1,
-            image=self.image2,
-            batch=batch_operation,
-            status="success",
-            progress=100,
-        )
-        UpgradeOperation.objects.create(
-            device=self.device2,
-            image=self.image2,
-            batch=batch_operation,
-            status="pending",
-            is_persistent=True,
-        )
-        self._prepare_batch(batch_operation)
-        self.wait_until(
-            EC.text_to_be_present_in_element(
-                (By.CSS_SELECTOR, ".field-status .readonly"), "waiting for devices"
-            )
-        )
-        self.find_element(
-            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.pending"
-        )
-        self.assertEqual(
-            self.find_element(
-                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
-            ).text,
-            "50%",
-        )
-        publisher = BatchUpgradeProgressPublisher(batch_operation.pk)
-        publisher.publish_batch_status(
-            status="in-progress", total=2, completed=0, pending=2
-        )
-        self._wait_for_realtime_update(
-            lambda driver: not driver.find_elements(
-                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
-            ),
-        )
-        self.wait_for_presence(
-            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.pending"
-        )
-        publisher.publish_batch_status(
-            status="in-progress", total=2, completed=1, pending=0
-        )
-        self._wait_for_realtime_update(
-            EC.visibility_of_element_located(
-                (
-                    By.CSS_SELECTOR,
-                    ".batch-main-progress .upgrade-progress-fill.in-progress",
-                )
-            ),
-        )
-        status_text = self.find_element(
-            By.CSS_SELECTOR, ".field-status .readonly"
-        ).get_attribute("textContent")
-        self.assertIn("in progress", status_text)
-        self.assertNotIn("waiting for devices", status_text)
-        self._assert_no_js_errors()
-
     def test_batch_completion_all_successful(self):
         """Test batch completion where all operations succeed"""
         batch_operation = BatchUpgradeOperation.objects.create(

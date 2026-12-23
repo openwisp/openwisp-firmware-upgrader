@@ -23,7 +23,6 @@ const FW_UPGRADE_DISPLAY_STATUS = {
   COMPLETED_SUCCESSFULLY: gettext("completed successfully"),
   COMPLETED_WITH_FAILURES: gettext("completed with some failures"),
   COMPLETED_WITH_CANCELLATIONS: gettext("completed with some cancellations"),
-  WAITING: gettext("waiting for devices"),
 };
 
 // CSS class names

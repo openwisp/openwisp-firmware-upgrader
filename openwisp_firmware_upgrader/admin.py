@@ -12,7 +12,6 @@ from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import InvalidPage, Paginator
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import Exists, OuterRef
 from django.forms.formsets import DELETION_FIELD_NAME
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -680,7 +679,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "organization",
         "group",
         "location",
-        "status_display",
+        "status",
         "scheduled_at_display",
         "is_persistent",
         "created_display",
@@ -996,23 +995,6 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         return obj.build.category.organization
 
     organization.short_description = _("organization")
-
-    def get_queryset(self, request):
-        operations = UpgradeOperation.objects.filter(batch=OuterRef("pk"))
-        return (
-            super()
-            .get_queryset(request)
-            .annotate(
-                has_running=Exists(operations.filter(status="in-progress")),
-                has_pending=Exists(operations.filter(status="pending")),
-            )
-        )
-
-    @admin.display(description=_("status"), ordering="status")
-    def status_display(self, obj):
-        if obj.status == "in-progress" and obj.has_pending and not obj.has_running:
-            return _("waiting for devices")
-        return obj.get_status_display()
 
     def completed(self, obj):
         return obj.progress_report

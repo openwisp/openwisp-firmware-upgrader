@@ -21,6 +21,7 @@ from openwisp_controller.config.tests.test_admin import TestAdmin as TestConfigA
 from openwisp_controller.connection import settings as conn_settings
 from openwisp_firmware_upgrader.admin import (
     BatchUpgradeConfirmationForm,
+    BatchUpgradeOperationAdmin,
     BuildAdmin,
     DeviceAdmin,
     DeviceFirmwareForm,
@@ -423,39 +424,6 @@ class TestAdmin(BaseTestAdmin, TestCase):
         r = self.client.get(url, {"status__exact": "scheduled"})
         self.assertContains(r, str(scheduled.pk))
         self.assertNotContains(r, str(idle.pk))
-
-    def test_batch_list_waiting_status(self):
-        self._login()
-        env = self._create_upgrade_env()
-        batch = BatchUpgradeOperation.objects.create(
-            build=env["build2"], status="in-progress"
-        )
-        UpgradeOperation.objects.create(
-            device=env["d1"], image=env["image2a"], batch=batch, status="pending"
-        )
-        url = reverse(f"admin:{self.app_label}_batchupgradeoperation_changelist")
-
-        with self.subTest("only pending operations left"):
-            with self.assertNumQueries(5):
-                r = self.client.get(url)
-            self.assertContains(r, "waiting for devices")
-
-        with self.subTest("an operation is running while another is pending"):
-            running = UpgradeOperation.objects.create(
-                device=env["d2"],
-                image=env["image2b"],
-                batch=batch,
-                status="in-progress",
-            )
-            r = self.client.get(url)
-            self.assertNotContains(r, "waiting for devices")
-            self.assertContains(r, "in progress")
-
-        with self.subTest("batch not in progress"):
-            running.delete()
-            BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="scheduled")
-            r = self.client.get(url)
-            self.assertNotContains(r, "waiting for devices")
 
     def test_batch_detail_schedule(self):
         self._login()
@@ -1492,6 +1460,30 @@ class TestAdmin(BaseTestAdmin, TestCase):
                 '<a title="All" href="?q=testsearch#upgrade-operations">All</a>',
                 html=True,
             )
+            self.assertContains(
+                response,
+                '<a class="filter-clear-link" '
+                f'href="{url}?q=testsearch#upgrade-operations">'
+                "&#10006; Clear all filters</a>",
+                html=True,
+            )
+
+        with self.subTest("Pagination links keep the other GET params"):
+            for device, image in [("d1", "image2a"), ("d2", "image2b")]:
+                UpgradeOperation.objects.create(
+                    device=env[device], image=env[image], batch=batch, status="success"
+                )
+            with mock.patch.object(
+                BatchUpgradeOperationAdmin, "device_upgrades_per_page", 1
+            ):
+                response = self.client.get(url, {"q": "device", "page": 1})
+                self.assertContains(
+                    response, 'href="?q=device&amp;page=2#upgrade-operations"'
+                )
+                response = self.client.get(url, {"q": "device", "page": 2})
+                self.assertContains(
+                    response, 'href="?q=device&amp;page=1#upgrade-operations"'
+                )
 
     def _get_device_upgrade_operation_delete_params(
         self, device, device_conn, device_fw, operation

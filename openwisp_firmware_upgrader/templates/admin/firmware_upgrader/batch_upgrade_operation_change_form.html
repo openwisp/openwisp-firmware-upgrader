@@ -9,7 +9,9 @@
 <link rel="stylesheet" type="text/css" href="{% static "firmware-upgrader/css/upgrade-progress.css" %}">
 {% endblock %}
 
-{% block bodyclass %}{{ block.super }}{% if show_batch_actions %} has-batch-actions{% endif %}{% endblock %}
+{% block bodyclass %}
+  {{ block.super }}{% if show_batch_actions %} has-batch-actions{% endif %}
+{% endblock %}
 
 {% block content %}
 {{ block.super }}
@@ -114,7 +116,9 @@
 
 <div id="upgrade-operations-section"{% if batch.status == "scheduled" %} class="ow-hide"{% endif %}>
 <!-- Upgrade Operations Section -->
-<h1 id="upgrade-operations" class="upgrade-operations-title">{% trans "Upgrade Operations" %}</h1>
+<h1 id="upgrade-operations" class="upgrade-operations-title">
+  {% trans "Upgrade Operations" %}
+</h1>
 
 <!-- OpenWISP Filter Section -->
 {% if filter_specs %}
@@ -167,7 +171,12 @@
     <div class="filters-control">
       {% if has_active_filters %}
       <h3 id="changelist-filter-clear" class="filter-clear-heading">
-        <a href="{{ request.path }}{% if request.GET.q %}?q={{ request.GET.q|urlencode }}{% endif %}#upgrade-operations" class="filter-clear-link">&#10006; {% trans "Clear all filters" %}</a>
+        {% with q=request.GET.q %}
+        <a class="filter-clear-link"
+           href="{{ request.path }}{% if q %}?q={{ q|urlencode }}{% endif %}#upgrade-operations">
+          &#10006; {% trans "Clear all filters" %}
+        </a>
+        {% endwith %}
       </h3>
       {% endif %}
       {% if filter_specs|length > 4 %}
@@ -240,11 +249,19 @@
         {% if show_next_retry %}
         <td class="next-retry-cell">
           {% if operation.status == 'pending' %}
-          <time class="ow-browser-datetime" datetime="{{ operation.next_retry_at|date:'c' }}">{{ operation.next_retry_at|date:"DATETIME_FORMAT" }}</time>
+          <time class="ow-browser-datetime"
+                datetime="{{ operation.next_retry_at|date:'c' }}">
+            {{ operation.next_retry_at|date:"DATETIME_FORMAT" }}
+          </time>
           {% endif %}
         </td>
         {% endif %}
-        <td class="last-updated-cell"><time class="ow-browser-datetime" datetime="{{ operation.modified|date:'c' }}">{{ operation.modified|date:"DATETIME_FORMAT" }}</time></td>
+        <td class="last-updated-cell">
+          <time class="ow-browser-datetime"
+                datetime="{{ operation.modified|date:'c' }}">
+            {{ operation.modified|date:"DATETIME_FORMAT" }}
+          </time>
+        </td>
       </tr>
       {% empty %}
       <tr>
@@ -273,7 +290,7 @@
   <div class="pagination">
     <span class="step-links">
       {% if page_obj.has_previous %}
-      <a href="?{% for key,value in request.GET.items %}{% if key != 'page' %}{{ key }}={{ value|urlencode }}&{% endif %}{% endfor %}page={{ page_obj.previous_page_number }}#upgrade-operations">
+      <a href="{% querystring page=page_obj.previous_page_number %}#upgrade-operations">
         {% trans 'Previous' %}
       </a>
       {% endif %}
@@ -281,7 +298,7 @@
         {% trans 'Page' %} {{ page_obj.number }} {% trans 'of' %} {{ page_obj.paginator.num_pages }}
       </span>
       {% if page_obj.has_next %}
-      <a href="?{% for key,value in request.GET.items %}{% if key != 'page' %}{{ key }}={{ value|urlencode }}&{% endif %}{% endfor %}page={{ page_obj.next_page_number }}#upgrade-operations">
+      <a href="{% querystring page=page_obj.next_page_number %}#upgrade-operations">
         {% trans 'Next' %}
       </a>
       {% endif %}

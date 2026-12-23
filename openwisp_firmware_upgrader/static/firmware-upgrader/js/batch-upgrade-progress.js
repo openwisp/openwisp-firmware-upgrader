@@ -180,18 +180,12 @@ function updateBatchProgress(data) {
       requestCurrentBatchState(window.batchUpgradeProgressWebSocket);
     }
   }
-  let isWaiting =
-    data.status === FW_UPGRADE_STATUS.IN_PROGRESS &&
-    data.pending > 0 &&
-    data.completed + data.pending === data.total;
   let mainProgressElement = $(".batch-main-progress");
   if (mainProgressElement.length > 0) {
     let progressPercentage =
       data.total > 0 ? Math.round((data.completed / data.total) * 100) : 0;
-    let showPercentageText = !isWaiting || progressPercentage > 0;
-    let statusClass = isWaiting
-      ? FW_UPGRADE_CSS_CLASSES.PENDING
-      : FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
+    let showPercentageText = true;
+    let statusClass = FW_UPGRADE_CSS_CLASSES.IN_PROGRESS; // Safe default
 
     switch (data.status) {
       case FW_UPGRADE_STATUS.SCHEDULED:
@@ -289,9 +283,7 @@ function updateBatchProgress(data) {
         displayStatus = FW_UPGRADE_DISPLAY_STATUS.COMPLETED_WITH_FAILURES;
         break;
       case FW_UPGRADE_STATUS.IN_PROGRESS:
-        displayStatus = isWaiting
-          ? FW_UPGRADE_DISPLAY_STATUS.WAITING
-          : FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS;
+        displayStatus = FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS;
         break;
       case FW_UPGRADE_STATUS.SCHEDULED:
         displayStatus = FW_UPGRADE_DISPLAY_STATUS.SCHEDULED;
