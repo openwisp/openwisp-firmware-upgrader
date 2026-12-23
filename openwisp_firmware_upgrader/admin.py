@@ -677,12 +677,12 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     list_display = [
         "build",
         "organization",
+        "group",
+        "location",
         "status",
         "scheduled_at_display",
         "is_persistent",
-        "firmwareless",
-        "created",
-        "modified",
+        "created_display",
     ]
     list_filter = [
         BuildCategoryOrganizationFilter,
@@ -712,8 +712,8 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "aborted_rate",
         "cancelled_rate",
         "readonly_upgrade_options",
-        "created",
-        "modified",
+        "created_display",
+        "modified_display",
     ]
     autocomplete_fields = ["build", "group", "location"]
     readonly_fields = [
@@ -726,11 +726,16 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "aborted_rate",
         "cancelled_rate",
         "readonly_upgrade_options",
+        "created_display",
+        "modified_display",
     ]
     change_form_template = (
         "admin/firmware_upgrader/batch_upgrade_operation_change_form.html"
     )
     device_upgrades_per_page = 20
+
+    class Media:
+        js = ["firmware-upgrader/js/schedule-utils.js"]
 
     def get_upgrade_operations(self, request, obj):
         qs = obj.upgradeoperation_set.select_related("device", "image")
@@ -766,7 +771,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
             if value:
                 q[param_name] = value
             qs = q.urlencode()
-            query_string = f"?{qs}"
+            query_string = f"?{qs}#upgrade-operations"
             return {
                 "display": display,
                 "selected": current_value == value,
@@ -930,6 +935,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         extra_context = extra_context or {}
+        extra_context["django_locale"] = get_language()
         obj = self.get_object(request, object_id)
         if obj:
             upgrades_qs = self.get_upgrade_operations(request, obj)
@@ -972,6 +978,15 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
             extra_context.update(self._get_batch_action_context(request, obj))
         return super().change_view(request, object_id, extra_context=extra_context)
 
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if not obj:
+            return fields
+        empty = {
+            name for name in ("group", "location") if not getattr(obj, f"{name}_id")
+        }
+        return [field for field in fields if field not in empty]
+
     def get_readonly_fields(self, request, obj=None):
         fields = super().get_readonly_fields(request, obj)
         return fields + self.__class__.readonly_fields
@@ -999,12 +1014,30 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     def scheduled_at_display(self, obj):
         if not obj.scheduled_at:
             return _("N/A")
-        local = localtime(obj.scheduled_at)
+        return self.__get_browser_datetime(obj.scheduled_at, show_timezone=True)
+
+    @admin.display(description=_("created"), ordering="created")
+    def created_display(self, obj):
+        return self.__get_browser_datetime(obj.created)
+
+    @admin.display(description=_("modified"), ordering="modified")
+    def modified_display(self, obj):
+        return self.__get_browser_datetime(obj.modified)
+
+    def __get_browser_datetime(self, value, show_timezone=False):
+        local = localtime(value)
+        if show_timezone:
+            return format_html(
+                '<time class="ow-browser-datetime" datetime="{}" data-show-timezone>'
+                "{} ({})</time>",
+                value.isoformat(),
+                localize(local),
+                local.tzinfo,
+            )
         return format_html(
-            '<span class="ow-scheduled-at" data-scheduled-utc="{}">{} ({})</span>',
-            obj.scheduled_at.isoformat(),
+            '<time class="ow-browser-datetime" datetime="{}">{}</time>',
+            value.isoformat(),
             localize(local),
-            local.tzinfo,
         )
 
     def __get_rate(self, value):

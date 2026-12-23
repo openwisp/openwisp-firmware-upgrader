@@ -29,3 +29,27 @@ function labelScheduleTimezone(container, browserTimezone) {
   }
   container.find(".ow-schedule-tz-note").text(text);
 }
+
+function showDatesInBrowserTimezone() {
+  const browserTimezone = getBrowserTimezone();
+  if (!browserTimezone) {
+    return;
+  }
+  document.querySelectorAll("time.ow-browser-datetime").forEach(function (element) {
+    const date = new Date(element.getAttribute("datetime"));
+    if (isNaN(date.getTime())) {
+      return;
+    }
+    const locale = window.djangoLocale || document.documentElement.lang;
+    let text = date.toLocaleString(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    if (element.hasAttribute("data-show-timezone")) {
+      text += " (" + browserTimezone + ")";
+    }
+    element.textContent = text;
+  });
+}
+
+document.addEventListener("DOMContentLoaded", showDatesInBrowserTimezone);

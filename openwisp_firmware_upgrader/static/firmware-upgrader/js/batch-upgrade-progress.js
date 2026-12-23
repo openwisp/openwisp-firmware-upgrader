@@ -8,9 +8,11 @@ django.jQuery(function ($) {
   }
   initializeExistingBatchUpgradeOperations($);
   initializeMainProgressBar($);
+  scrollToUpgradeOperations();
   const wsHost = getFirmwareUpgraderApiHost();
   if (!wsHost) {
     // helper already printed message; skip websocket setup
+    showStaticMainProgressBar($);
     return;
   }
 
@@ -29,6 +31,18 @@ django.jQuery(function ($) {
 });
 
 let batchUpgradeOperationsInitialized = false;
+
+function hasTableQueryParams() {
+  let params = new URLSearchParams(window.location.search);
+  return ["status", "organization", "q", "page"].some((name) => params.has(name));
+}
+
+function scrollToUpgradeOperations() {
+  let section = document.getElementById("upgrade-operations-section");
+  if (section && hasTableQueryParams()) {
+    section.scrollIntoView();
+  }
+}
 
 function requestCurrentBatchState(websocket) {
   if (websocket.readyState === WebSocket.OPEN) {
@@ -61,7 +75,7 @@ function initializeExistingBatchUpgradeOperations($, isRetry = false) {
       let operation = {
         status: operationStatus,
         id: operationId,
-        progress: null,
+        progress: statusCell.attr("data-operation-progress"),
       };
       renderOperationProgressBarInCell(statusCell, operation);
       processedCount++;
@@ -94,12 +108,14 @@ function initBatchUpgradeProgressWebSockets($, batchUpgradeProgressWebSocket) {
 
   batchUpgradeProgressWebSocket.addEventListener("close", function (e) {
     batchUpgradeOperationsInitialized = false;
+    showStaticMainProgressBar($);
     if (e.code === 1006) {
       console.error("WebSocket closed");
     }
   });
 
   batchUpgradeProgressWebSocket.addEventListener("error", function (e) {
+    showStaticMainProgressBar($);
     console.error("WebSocket error occurred", e);
   });
 
@@ -290,14 +306,8 @@ function updateBatchProgress(data) {
 }
 
 function snapshotMayAddRows($) {
-  let params = new URLSearchParams(window.location.search);
-  let filtered =
-    params.has("status") ||
-    params.has("organization") ||
-    params.has("q") ||
-    params.has("page");
   let paginated = $(".pagination").length > 0;
-  return !filtered && !paginated;
+  return !hasTableQueryParams() && !paginated;
 }
 
 function updateBatchOperationProgress(data, allowAdd = true) {
@@ -401,19 +411,29 @@ function addNewOperationRow(data) {
 function renderOperationProgressBarInCell(statusCell, operation) {
   // Renders a visual progress bar in the given status cell based on the
   // operation's status and progress.
-  let $ = django.jQuery;
   let status = operation.status;
-  let progressPercentage = normalizeProgress(operation.progress, status);
-  statusCell.empty();
-  statusCell.append('<div class="upgrade-status-container"></div>');
-  let statusContainer = statusCell.find(".upgrade-status-container");
-  let statusClass = STATUS_TO_CSS_CLASS[status] || "";
-  if (STATUSES_WITH_FULL_PROGRESS.has(status)) {
-    progressPercentage = 100;
+  let isFinal = STATUSES_WITH_FULL_PROGRESS.has(status);
+  let progressPercentage = isFinal
+    ? 100
+    : normalizeProgress(operation.progress, status);
+  let statusClass = escapeHtml(STATUS_TO_CSS_CLASS[status] || "");
+  let label =
+    FW_UPGRADE_DISPLAY_STATUS[getKeyFromValue(FW_UPGRADE_STATUS, status)] || status;
+  if (!isFinal) {
+    label += ` ${progressPercentage}%`;
   }
-  // Per operation bars do not show percentage text to keep table rows compact
-  let progressHtml = renderProgressBarHtml(progressPercentage, statusClass, false);
-  statusContainer.html(progressHtml);
+  label = escapeHtml(label);
+  statusCell.html(`
+    <div class="upgrade-status-container">
+      <div class="upgrade-progress-bar">
+        <div class="upgrade-progress-fill ${statusClass}"
+             style="width: ${progressPercentage}%"></div>
+        <span class="upgrade-progress-text">${label}</span>
+        <span class="upgrade-progress-text on-fill ${statusClass}" aria-hidden="true"
+              style="clip-path: inset(0 ${100 - progressPercentage}% 0 0)">${label}</span>
+      </div>
+    </div>
+  `);
 }
 
 function getBatchUpgradeIdFromUrl() {
@@ -426,7 +446,13 @@ function getBatchUpgradeIdFromUrl() {
   }
 }
 
-function initializeMainProgressBar($) {
+function showStaticMainProgressBar($) {
+  if ($(".batch-main-progress .batch-progress-loader").length) {
+    initializeMainProgressBar($, true);
+  }
+}
+
+function initializeMainProgressBar($, withoutLiveState) {
   let statusField = $(".field-status .readonly");
   if (statusField.length > 0) {
     if (!statusField.find(".batch-main-progress").length) {
@@ -465,6 +491,12 @@ function initializeMainProgressBar($) {
           showPercentageText = false;
           break;
         case FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS:
+          if (!withoutLiveState) {
+            mainProgressElement.html(
+              '<div class="loader batch-progress-loader"></div>',
+            );
+            return;
+          }
           statusClass = FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
           showPercentageText = true;
           progressPercentage = 0;
