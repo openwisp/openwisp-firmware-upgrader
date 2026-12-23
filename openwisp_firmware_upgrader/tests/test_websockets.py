@@ -805,6 +805,8 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         administrator = await self._create_administrator(
             [device_fw.device.organization]
         )
+        # TransactionTestCase flushes the database after each test, which removes
+        # the default group permissions added by the migrations
         await sync_to_async(administrator.user_permissions.add)(
             await sync_to_async(Permission.objects.get)(
                 codename=f"change_{BatchUpgradeOperation._meta.model_name}"
