@@ -683,7 +683,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "status_display",
         "scheduled_at_display",
         "is_persistent",
-        "created",
+        "created_display",
     ]
     list_filter = [
         BuildCategoryOrganizationFilter,
@@ -713,8 +713,8 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "aborted_rate",
         "cancelled_rate",
         "readonly_upgrade_options",
-        "created",
-        "modified",
+        "created_display",
+        "modified_display",
     ]
     autocomplete_fields = ["build", "group", "location"]
     readonly_fields = [
@@ -727,11 +727,16 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "aborted_rate",
         "cancelled_rate",
         "readonly_upgrade_options",
+        "created_display",
+        "modified_display",
     ]
     change_form_template = (
         "admin/firmware_upgrader/batch_upgrade_operation_change_form.html"
     )
     device_upgrades_per_page = 20
+
+    class Media:
+        js = ["firmware-upgrader/js/schedule-utils.js"]
 
     def get_upgrade_operations(self, request, obj):
         qs = obj.upgradeoperation_set.select_related("device", "image")
@@ -1026,8 +1031,31 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     def scheduled_at_display(self, obj):
         if not obj.scheduled_at:
             return _("N/A")
-        local = localtime(obj.scheduled_at)
-        return format_html("{} ({})", localize(local), local.tzinfo)
+        return self.__get_browser_datetime(obj.scheduled_at, show_timezone=True)
+
+    @admin.display(description=_("created"), ordering="created")
+    def created_display(self, obj):
+        return self.__get_browser_datetime(obj.created)
+
+    @admin.display(description=_("modified"), ordering="modified")
+    def modified_display(self, obj):
+        return self.__get_browser_datetime(obj.modified)
+
+    def __get_browser_datetime(self, value, show_timezone=False):
+        local = localtime(value)
+        if show_timezone:
+            return format_html(
+                '<time class="ow-browser-datetime" datetime="{}" data-show-timezone>'
+                "{} ({})</time>",
+                value.isoformat(),
+                localize(local),
+                local.tzinfo,
+            )
+        return format_html(
+            '<time class="ow-browser-datetime" datetime="{}">{}</time>',
+            value.isoformat(),
+            localize(local),
+        )
 
     def __get_rate(self, value):
         if value:

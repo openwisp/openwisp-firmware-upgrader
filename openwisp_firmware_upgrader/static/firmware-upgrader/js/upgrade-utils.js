@@ -174,11 +174,10 @@ function getFirmwareUpgraderApiHost() {
   return owFirmwareUpgraderApiHost.host;
 }
 
-function getFormattedDateTimeString(dateTimeString, timeZone) {
+function getFormattedDateTimeString(dateTimeString) {
   let dateTime = new Date(dateTimeString);
   let locale = window.djangoLocale || "en-us";
   return dateTime.toLocaleString(locale, {
-    timeZone: timeZone || undefined,
     year: "numeric",
     month: "short",
     day: "numeric",

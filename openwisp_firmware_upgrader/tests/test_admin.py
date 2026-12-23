@@ -413,6 +413,8 @@ class TestAdmin(BaseTestAdmin, TestCase):
         url = reverse(f"admin:{self.app_label}_batchupgradeoperation_changelist")
         r = self.client.get(url)
         self.assertContains(r, f"({settings.TIME_ZONE})")
+        self.assertContains(r, 'class="ow-browser-datetime"')
+        self.assertContains(r, "field-created_display")
         self.assertContains(r, "field-group")
         self.assertContains(r, "field-location")
         self.assertNotContains(r, "field-firmwareless")

@@ -31,7 +31,8 @@
   {% if batch.status == "scheduled" %}
   <div id="batch-reschedule-form" class="batch-reschedule-form ow-hide"
        role="region" aria-label="{% trans 'Edit schedule' %}"
-       data-server-tz="{{ server_timezone }}">
+       data-server-tz="{{ server_timezone }}"
+       data-scheduled-utc="{{ batch.scheduled_at|date:'c' }}">
 
     <div class="form-row">
       <div>
@@ -239,11 +240,11 @@
         {% if show_next_retry %}
         <td class="next-retry-cell">
           {% if operation.status == 'pending' %}
-          {{ operation.next_retry_at|date:"DATETIME_FORMAT" }}
+          <time class="ow-browser-datetime" datetime="{{ operation.next_retry_at|date:'c' }}">{{ operation.next_retry_at|date:"DATETIME_FORMAT" }}</time>
           {% endif %}
         </td>
         {% endif %}
-        <td class="last-updated-cell">{{ operation.modified|date:"DATETIME_FORMAT" }}</td>
+        <td class="last-updated-cell"><time class="ow-browser-datetime" datetime="{{ operation.modified|date:'c' }}">{{ operation.modified|date:"DATETIME_FORMAT" }}</time></td>
       </tr>
       {% empty %}
       <tr>
@@ -302,7 +303,6 @@
     host: "{{ request.get_host|escapejs }}"
   };
   var owDeviceUpgradeOperationUrl = "{{ upgrade_operation_path }}";
-  var owServerTimezone = "{{ server_timezone|escapejs }}";
   window.djangoLocale = "{{ django_locale|default:"en-us" }}";
 </script>
 {% if batch_cancel_url %}
@@ -310,7 +310,6 @@
   var owBatchRescheduleUrl = "{{ batch_reschedule_url }}";
   var owBatchCancelUrl = "{{ batch_cancel_url }}";
 </script>
-<script type="text/javascript" src="{% static 'firmware-upgrader/js/schedule-utils.js' %}"></script>
 <script type="text/javascript" src="{% static 'firmware-upgrader/js/batch-actions.js' %}"></script>
 {% endif %}
 <script type="text/javascript" src="{% static 'firmware-upgrader/js/upgrade-utils.js' %}"></script>

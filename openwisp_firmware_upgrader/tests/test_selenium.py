@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import swapper
 from channels.testing import ChannelsLiveServerTestCase
@@ -950,7 +951,7 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
         self.assertEqual(self.web_driver.find_elements(By.ID, "batch-cancel-btn"), [])
         self._assert_no_js_errors(ignore_websockets=True)
 
-    def test_batch_schedule_uses_server_timezone(self):
+    def test_batch_dates_use_browser_timezone(self):
         _, _, _, build, _, _, _ = self._set_up_env()
         scheduled = (timezone.now() + timedelta(days=1)).replace(
             second=0, microsecond=0
@@ -958,6 +959,8 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
         batch = BatchUpgradeOperation.objects.create(
             build=build, status="scheduled", scheduled_at=scheduled
         )
+        browser = scheduled.astimezone(ZoneInfo("Asia/Singapore"))
+        browser_time = browser.strftime("%I:%M").lstrip("0")
         self.login()
         self.web_driver.execute_cdp_cmd(
             "Emulation.setTimezoneOverride", {"timezoneId": "Asia/Singapore"}
@@ -965,33 +968,51 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
         try:
             self.open(
                 reverse(
+                    f"admin:{self.firmware_app_label}_batchupgradeoperation_changelist"
+                )
+            )
+            scheduled_cell = self.find_element(
+                By.CSS_SELECTOR, ".field-scheduled_at_display"
+            ).text
+            self.assertIn(browser_time, scheduled_cell)
+            self.assertIn("(Asia/Singapore)", scheduled_cell)
+            created_cell = self.find_element(
+                By.CSS_SELECTOR, ".field-created_display"
+            ).text
+            self.assertIn(
+                batch.created.astimezone(ZoneInfo("Asia/Singapore"))
+                .strftime("%I:%M")
+                .lstrip("0"),
+                created_cell,
+            )
+            self.open(
+                reverse(
                     f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
                     args=[batch.pk],
                 )
             )
             self.hide_loading_overlay()
-            local = timezone.localtime(scheduled)
-            self.assertIn(
-                "(Europe/Rome)",
-                self.find_element(
-                    By.CSS_SELECTOR, ".field-scheduled_at_display .readonly"
-                ).text,
-            )
+            scheduled_field = self.find_element(
+                By.CSS_SELECTOR, ".field-scheduled_at_display .readonly"
+            ).text
+            self.assertIn(browser_time, scheduled_field)
+            self.assertIn("(Asia/Singapore)", scheduled_field)
             self.find_element(By.ID, "batch-reschedule-btn").click()
             self.assertEqual(
                 self.find_element(By.CSS_SELECTOR, ".ow-schedule-tz-note").text,
-                "Entered in the server timezone (Europe/Rome).",
+                "Entered in your timezone (Asia/Singapore). "
+                "The server runs in Europe/Rome.",
             )
             date_format = self.web_driver.execute_script(
                 "return get_format('DATE_INPUT_FORMATS')[0];"
             )
             date_input = self.find_element(By.NAME, "scheduled_at_0")
             self.assertEqual(
-                date_input.get_attribute("value"), local.strftime(date_format)
+                date_input.get_attribute("value"), browser.strftime(date_format)
             )
             self.assertEqual(
                 self.find_element(By.NAME, "scheduled_at_1").get_attribute("value"),
-                local.strftime("%H:%M"),
+                browser.strftime("%H:%M"),
             )
             self.find_element(By.ID, "batch-reschedule-save").click()
             self.wait_until(EC.staleness_of(date_input))
@@ -1002,6 +1023,65 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             self.web_driver.execute_cdp_cmd(
                 "Emulation.setTimezoneOverride", {"timezoneId": ""}
             )
+
+    def test_batch_schedule_uses_server_timezone_when_browser_timezone_unavailable(
+        self,
+    ):
+        _, _, _, build, _, _, _ = self._set_up_env()
+        scheduled = (timezone.now() + timedelta(days=1)).replace(
+            second=0, microsecond=0
+        )
+        batch = BatchUpgradeOperation.objects.create(
+            build=build, status="scheduled", scheduled_at=scheduled
+        )
+        self.login()
+        script = self.web_driver.execute_cdp_cmd(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {
+                "source": "Intl.DateTimeFormat = function () {"
+                "throw new Error('Timezone detection unavailable'); };"
+            },
+        )
+        try:
+            self.open(
+                reverse(
+                    f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
+                    args=[batch.pk],
+                )
+            )
+        finally:
+            self.web_driver.execute_cdp_cmd(
+                "Page.removeScriptToEvaluateOnNewDocument", script
+            )
+        self.hide_loading_overlay()
+        self.assertIn(
+            "(Europe/Rome)",
+            self.find_element(
+                By.CSS_SELECTOR, ".field-scheduled_at_display .readonly"
+            ).text,
+        )
+        self.find_element(By.ID, "batch-reschedule-btn").click()
+        self.assertEqual(
+            self.find_element(By.CSS_SELECTOR, ".ow-schedule-tz-note").text,
+            "Entered in the server timezone (Europe/Rome).",
+        )
+        date_format = self.web_driver.execute_script(
+            "return get_format('DATE_INPUT_FORMATS')[0];"
+        )
+        date_input = self.find_element(By.NAME, "scheduled_at_0")
+        self.assertEqual(
+            date_input.get_attribute("value"),
+            timezone.localtime(scheduled).strftime(date_format),
+        )
+        self.assertEqual(
+            self.find_element(By.NAME, "scheduled_at_1").get_attribute("value"),
+            timezone.localtime(scheduled).strftime("%H:%M"),
+        )
+        self.find_element(By.ID, "batch-reschedule-save").click()
+        self.wait_until(EC.staleness_of(date_input))
+        batch.refresh_from_db()
+        self.assertEqual(batch.scheduled_at, scheduled)
+        self._assert_no_js_errors(ignore_websockets=True)
 
     def test_batch_actions_block_duplicate_requests_and_allow_retry(self):
         batch = BatchUpgradeOperation.objects.create(
