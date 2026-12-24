@@ -5,7 +5,7 @@ from time import sleep
 from unittest.mock import patch
 
 from billiard import Queue
-from celery.exceptions import Retry
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.test import TransactionTestCase
 from django.utils import timezone
 from paramiko.ssh_exception import NoValidConnectionsError, SSHException
@@ -21,6 +21,7 @@ from ..exceptions import UpgradeCancelled
 from ..swapper import load_model, swapper_load_model
 from ..tasks import upgrade_firmware
 from ..upgraders.openwrt import OpenWrt
+from ..utils import UpgradeProgress
 from .base import TestUpgraderMixin, spy_mock
 
 DeviceFirmware = load_model("DeviceFirmware")
@@ -391,6 +392,49 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         self.assertFalse(device_conn.is_working)
         self.assertIn("Giving up", device_conn.failure_reason)
         self.assertTrue(device_conn.last_attempt > start_time)
+
+    @patch("scp.SCPClient.putfo")
+    @patch.object(OpenWrt, "exec_command", side_effect=mocked_exec_upgrade_success)
+    @patch(
+        "openwisp_firmware_upgrader.upgraders.openwrt.sleep",
+        side_effect=SoftTimeLimitExceeded(),
+    )
+    @patch("openwisp_firmware_upgrader.tasks.logger.warning")
+    def test_timeout_after_flashing(self, mocked_warning, *args):
+        device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
+        self.assertEqual(upgrade_op.status, "failed")
+        self.assertEqual(upgrade_op.progress, UpgradeProgress.REFLASHING)
+        self.assertIn("SSH connection closed, will wait", upgrade_op.log)
+        self.assertTrue(
+            upgrade_op.log.endswith(
+                "Operation timed out before the upgrade could be verified. "
+                "The firmware may have been flashed, check the device to "
+                "confirm the outcome."
+            ),
+            upgrade_op.log,
+        )
+        self.assertNotIn("SoftTimeLimitExceeded", upgrade_op.log)
+        self.assertIsNone(upgrade_op.claimed_at)
+        self.assertFalse(device_fw.installed)
+        mocked_warning.assert_called_once_with(
+            "SoftTimeLimitExceeded raised in upgrade_firmware task"
+        )
+
+    @patch.object(OpenWrt, "_test_checksum", side_effect=SoftTimeLimitExceeded())
+    @patch.object(OpenWrt, "exec_command", side_effect=mocked_exec_upgrade_success)
+    @patch("openwisp_firmware_upgrader.tasks.logger.warning")
+    def test_timeout_before_flashing(self, mocked_warning, *args):
+        device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
+        self.assertEqual(upgrade_op.status, "failed")
+        self.assertEqual(upgrade_op.progress, UpgradeProgress.DEVICE_VERIFIED)
+        self.assertTrue(
+            upgrade_op.log.endswith("\nOperation timed out."), upgrade_op.log
+        )
+        self.assertNotIn("SoftTimeLimitExceeded", upgrade_op.log)
+        self.assertFalse(device_fw.installed)
+        mocked_warning.assert_called_once_with(
+            "SoftTimeLimitExceeded raised in upgrade_firmware task"
+        )
 
     @patch("scp.SCPClient.putfo")
     @patch.object(OpenWrt, "RECONNECT_DELAY", 0)
