@@ -418,10 +418,10 @@ class FirmwareImageAdmin(BaseAdmin):
         if should_confirm:
             try:
                 obj.confirm_metadata(source=confirm_source)
-            except ValidationError:
+            except ValidationError as e:
                 self.message_user(
                     request,
-                    _("Board is required to manually confirm this image."),
+                    " ".join(e.messages),
                     messages.WARNING,
                 )
                 super().save_model(request, obj, form, change)

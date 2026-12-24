@@ -8,9 +8,11 @@ from zoneinfo import ZoneInfo
 import django
 import swapper
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.core.exceptions import ValidationError
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -1654,8 +1656,9 @@ class TestAdmin(BaseTestAdmin, TestCase):
 
     def test_add_credentials_with_cancelled_upgrade_operation(self):
         """Regression test for adding credentials while a cancelled upgrade is shown."""
-        with mock.patch(self._mock_connect, return_value=True), mock.patch(
-            self._mock_upgrade, return_value=True
+        with (
+            mock.patch(self._mock_connect, return_value=True),
+            mock.patch(self._mock_upgrade, return_value=True),
         ):
             self._login()
             device = self._create_config(organization=self._get_org()).device
@@ -2749,6 +2752,27 @@ class TestAdmin(BaseTestAdmin, TestCase):
             "Board is required to manually confirm this image.",
             30,
         )
+
+    def test_firmware_image_save_model_shows_confirmation_error(self):
+        fw = self._create_firmware_image()
+        fw.extraction_status = FirmwareImage.STATUS_FAILED
+        fw.save()
+        request = MockRequest()
+        request.user = User.objects.first()
+        fw_admin = FirmwareImageAdmin(FirmwareImage, admin.site)
+        form = mock.MagicMock()
+        form.changed_data = ["target"]
+        error_message = "Metadata confirmation failed."
+        with (
+            mock.patch.object(
+                fw, "confirm_metadata", side_effect=ValidationError(error_message)
+            ),
+            mock.patch.object(fw_admin, "message_user") as mock_message,
+        ):
+            fw_admin.save_model(request, fw, form, change=True)
+        fw.refresh_from_db()
+        self.assertEqual(fw.extraction_status, FirmwareImage.STATUS_FAILED)
+        mock_message.assert_called_once_with(request, error_message, messages.WARNING)
 
     @mock.patch("openwisp_firmware_upgrader.base.models.extract_firmware_metadata")
     def test_firmware_image_save_model_failed_compatible_only_to_manually_confirmed(

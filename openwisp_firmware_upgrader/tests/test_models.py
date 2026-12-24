@@ -943,7 +943,7 @@ class TestModels(TestUpgraderMixin, TestCase):
 
         with self.captureOnCommitCallbacks(execute=True):
             image.delete()
-        
+
         build.refresh_from_db()
         self.assertFalse(build.firmwareimage_set.exists())
         self.assertEqual(build.status, Build.BUILD_STATUS_ANALYZING)
