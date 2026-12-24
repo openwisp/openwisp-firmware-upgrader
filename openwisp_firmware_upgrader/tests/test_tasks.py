@@ -545,7 +545,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             pass
 
         with mock.patch.object(
-            OpenWisp1, "SUPPORTED_OS", ("fakeos",)
+            OpenWisp1, "SUPPORTED_OS", ("FakeOS",)
         ), mock.patch.object(OpenWisp1, "metadata_extractor_class", FakeExtractor):
             extractor_class = tasks.get_extractor_class_for_os("FakeOS 1.0")
         self.assertIs(extractor_class, FakeExtractor)

@@ -243,7 +243,7 @@ def get_extractor_class_for_os(os_identifier):
         except (ImportError, AttributeError):
             continue
         supported_os = getattr(upgrader_class, "SUPPORTED_OS", ())
-        if any(os_identifier.startswith(prefix) for prefix in supported_os):
+        if any(os_identifier.startswith(prefix.lower()) for prefix in supported_os):
             return upgrader_class.metadata_extractor_class
     return OpenWrt.metadata_extractor_class
 
