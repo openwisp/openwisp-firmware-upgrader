@@ -7,6 +7,7 @@ from pathlib import Path
 
 import jsonschema
 import swapper
+from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.validators import MaxValueValidator
@@ -2164,6 +2165,19 @@ class AbstractUpgradeOperation(
         # the upgrade according to its configuration
         except RecoverableFailure as e:
             self._recoverable_failure_handler(recoverable, e)
+        except SoftTimeLimitExceeded:
+            if self.progress >= UpgradeProgress.REFLASHING:
+                self.log_line(
+                    _(
+                        "Operation timed out before the upgrade could be "
+                        "verified. The firmware may have been flashed, "
+                        "check the device to confirm the outcome."
+                    ),
+                    save=False,
+                )
+                self.status = "failed"
+                self._commit_result()
+            raise
         # failure to reconnect to the device after reflashing or any
         # other unexpected exception will flag the upgrade as failed
         except (Exception, ReconnectionFailed) as e:
