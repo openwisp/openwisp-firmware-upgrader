@@ -1331,6 +1331,19 @@ class TestModels(TestUpgraderMixin, TestCase):
                 image.save()
             mock_task.delay.assert_not_called()
 
+        with self.subTest("board changed back after database refresh"):
+            mock_task.reset_mock()
+            image = _create_incomplete_image("pairing-board-refresh")
+            original_board = image.board
+            updated_board = "TP-Link Archer C6 v3"
+            FirmwareImage.objects.filter(pk=image.pk).update(board=updated_board)
+            image.refresh_from_db()
+            self.assertEqual(image.board, updated_board)
+            image.board = original_board
+            with self.captureOnCommitCallbacks(execute=True):
+                image.save()
+            mock_task.delay.assert_called_once_with(str(image.pk))
+
     def test_persistence_defaults(self):
         build = self._create_build()
         batch = BatchUpgradeOperation(build=build)

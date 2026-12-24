@@ -552,9 +552,17 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
         super().__init__(*args, **kwargs)
         self._sync_original()
 
-    def _sync_original(self):
-        self._original_extraction_status = self.extraction_status
-        self._original_board = self.board
+    def _sync_original(self, fields=None):
+        if fields is None or "extraction_status" in fields:
+            self._original_extraction_status = self.__dict__.get("extraction_status")
+        if fields is None or "board" in fields:
+            self._original_board = self.__dict__.get("board")
+
+    def refresh_from_db(self, using=None, fields=None, **kwargs):
+        if fields is not None:
+            fields = tuple(fields)
+        super().refresh_from_db(using=using, fields=fields, **kwargs)
+        self._sync_original(fields=fields)
 
     def save(self, *args, **kwargs):
         persisted_file = None
