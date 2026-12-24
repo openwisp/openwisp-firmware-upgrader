@@ -11,7 +11,7 @@ from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.validators import MaxValueValidator
 from django.db import models, transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -53,6 +53,7 @@ from ..tasks import (
 )
 from ..utils import (
     UpgradeProgress,
+    describe_exception,
     escape_notification_message,
     get_upgrader_class_for_device,
     get_upgrader_class_from_device_connection,
@@ -1939,6 +1940,7 @@ class AbstractUpgradeOperation(
             progress__lt=UpgradeProgress.CANCELLATION_THRESHOLD,
         ).update(
             status="pending",
+            retry_count=F("retry_count") + 1,
             next_retry_at=now + timedelta(seconds=options["base_delay"]),
             claimed_at=None,
         )
@@ -1988,7 +1990,7 @@ class AbstractUpgradeOperation(
         instance._previous_status = instance.status
 
     def _recoverable_failure_handler(self, recoverable, error):
-        cause = str(error)
+        cause = describe_exception(error)
         if recoverable:
             self.log_line(
                 _("Detected a recoverable failure: %(cause)s.\n") % {"cause": cause},

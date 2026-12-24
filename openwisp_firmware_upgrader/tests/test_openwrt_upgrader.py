@@ -5,7 +5,7 @@ from time import sleep
 from unittest.mock import patch
 
 from billiard import Queue
-from celery.exceptions import Retry
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.test import TransactionTestCase
 from django.utils import timezone
 from paramiko.ssh_exception import NoValidConnectionsError, SSHException
@@ -492,7 +492,8 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
     @patch.object(OpenWrt, "RECONNECT_RETRY_DELAY", 0)
     @patch.object(upgrade_firmware, "max_retries", 1)
     @patch.object(OpenWrt, "exec_command", side_effect=mocked_exec_upgrade_success)
-    def test_upload_failure(self, exec_command, upload):
+    @patch("openwisp_firmware_upgrader.upgraders.openwrt.logger.exception")
+    def test_upload_failure(self, logger_exception, exec_command, upload):
         (
             device_fw,
             device_conn,
@@ -508,13 +509,48 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         lines = [
             "Image checksum file found",
             "Checksum different, proceeding",
-            "Detected a recoverable failure: Invalid packet blocking.",
+            (
+                "Detected a recoverable failure: "
+                "Firmware image upload failed: Invalid packet blocking."
+            ),
             "The upgrade operation will be retried soon.",
-            "Max retries exceeded. Upgrade failed: Invalid packet blocking.",
+            (
+                "Max retries exceeded. Upgrade failed: "
+                "Firmware image upload failed: Invalid packet blocking."
+            ),
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)
         self.assertFalse(device_fw.installed)
+        self.assertEqual(logger_exception.call_count, 2)
+        logger_exception.assert_called_with("Firmware image upload failed")
+
+    @patch.object(OpenWrtSshConnector, "upload", side_effect=TimeoutError())
+    @patch.object(upgrade_firmware, "max_retries", 0)
+    @patch.object(OpenWrt, "exec_command", side_effect=mocked_exec_upgrade_success)
+    @patch("openwisp_firmware_upgrader.upgraders.openwrt.logger.exception")
+    def test_upload_failure_without_message(self, logger_exception, *args):
+        device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
+        self.assertEqual(upgrade_op.status, "failed")
+        self.assertIn(
+            "Max retries exceeded. Upgrade failed: Firmware image upload failed: "
+            "TimeoutError (no error details provided).",
+            upgrade_op.log,
+        )
+        logger_exception.assert_called_once_with("Firmware image upload failed")
+
+    @patch.object(OpenWrtSshConnector, "upload", side_effect=SoftTimeLimitExceeded())
+    @patch.object(OpenWrt, "exec_command", side_effect=mocked_exec_upgrade_success)
+    @patch("openwisp_firmware_upgrader.upgraders.openwrt.logger.exception")
+    @patch("openwisp_firmware_upgrader.tasks.logger.warning")
+    def test_upload_timeout_is_not_retried(
+        self, task_warning, logger_exception, exec_command, upload
+    ):
+        device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
+        self.assertEqual(upload.call_count, 1)
+        self.assertEqual(upgrade_op.status, "failed")
+        self.assertNotIn("Detected a recoverable failure", upgrade_op.log)
+        logger_exception.assert_not_called()
 
     @patch("openwisp_controller.connection.settings.MANAGEMENT_IP_ONLY", False)
     @patch.object(OpenWrt, "_call_reflash_command")

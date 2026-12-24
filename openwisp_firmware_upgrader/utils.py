@@ -96,3 +96,21 @@ def escape_notification_message(message):
     format fields. HTML escaping alone would still allow javascript: links.
     """
     return re.sub(r"[^\w ]|_", lambda match: f"&#{ord(match.group())};", str(message))
+
+
+def describe_exception(exception):
+    """Describes an exception so a failure reason is never empty.
+
+    Exceptions raised while talking to a device (``TimeoutError``,
+    ``SSHException``, ``SCPException`` and most socket errors) are commonly
+    raised without arguments, so ``str()`` returns an empty string and the
+    operation log ends up stating no reason at all. Fall back to the
+    exception class name in that case, leaving messages untouched so
+    existing log output does not change.
+    """
+    message = str(exception).strip()
+    if message:
+        return message
+    return str(
+        _("%(name)s (no error details provided)") % {"name": type(exception).__name__}
+    )
