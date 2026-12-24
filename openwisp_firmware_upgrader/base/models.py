@@ -361,11 +361,11 @@ class AbstractBuild(TimeStampedEditableModel):
         def update_build_status():
             build = cls.objects.filter(pk=build_id).first()
             if build is not None:
-                build.update_extraction_status()
+                build.update_extraction_status(notify_complete=False)
 
         transaction.on_commit(update_build_status, using=using)
 
-    def update_extraction_status(self):
+    def update_extraction_status(self, notify_complete=True):
         Build = load_model("Build")
         FirmwareImage = load_model("FirmwareImage")
         final_statuses = {
@@ -399,6 +399,10 @@ class AbstractBuild(TimeStampedEditableModel):
                 .values_list("extraction_status", flat=True)
             )
             if not statuses:
+                Build.objects.filter(pk=self.pk).exclude(
+                    status=Build.BUILD_STATUS_ANALYZING
+                ).update(status=Build.BUILD_STATUS_ANALYZING)
+                self.status = Build.BUILD_STATUS_ANALYZING
                 return
             if statuses & analyzing and current_status in final_statuses:
                 self.status = current_status
@@ -420,7 +424,8 @@ class AbstractBuild(TimeStampedEditableModel):
                 return
             Build.objects.filter(pk=self.pk).update(status=new_status)
             self.status = new_status
-        transaction.on_commit(partial(self._notify_extraction_complete, new_status))
+        if notify_complete:
+            transaction.on_commit(partial(self._notify_extraction_complete, new_status))
 
     def _notify_extraction_complete(self, new_status):
         if new_status == self.BUILD_STATUS_INVALID:

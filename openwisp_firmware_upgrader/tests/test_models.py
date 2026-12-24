@@ -935,6 +935,20 @@ class TestModels(TestUpgraderMixin, TestCase):
                 mock_notify.assert_not_called()
             mock_notify.assert_called_once_with(Build.BUILD_STATUS_SUCCESS)
 
+    @patch.object(Build, "_notify_extraction_complete")
+    def test_deleting_last_image_resets_build_status(self, mock_notify):
+        image = self._create_firmware_image()
+        build = image.build
+        Build.objects.filter(pk=build.pk).update(status=Build.BUILD_STATUS_SUCCESS)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            image.delete()
+        
+        build.refresh_from_db()
+        self.assertFalse(build.firmwareimage_set.exists())
+        self.assertEqual(build.status, Build.BUILD_STATUS_ANALYZING)
+        mock_notify.assert_not_called()
+
     def test_validate_locked_blocks_field_change_on_success(self):
         image = self._create_firmware_image()
         image.extraction_status = FirmwareImage.STATUS_SUCCESS

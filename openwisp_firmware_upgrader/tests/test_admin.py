@@ -1025,7 +1025,8 @@ class TestAdmin(BaseTestAdmin, TestCase):
         self.assertTrue(FirmwareImage.objects.filter(pk=unselected.pk).exists())
         self.assertTrue(storage.exists(unselected.file.name))
 
-    def test_firmware_image_delete_updates_build_status(self):
+    @mock.patch.object(Build, "_notify_extraction_complete")
+    def test_firmware_image_delete_updates_build_status(self, mock_notify):
         self._login()
         for from_inline in (True, False):
             with self.subTest(from_inline=from_inline):
@@ -1067,6 +1068,7 @@ class TestAdmin(BaseTestAdmin, TestCase):
                 self.assertTrue(FirmwareImage.objects.filter(pk=remaining.pk).exists())
                 build.refresh_from_db()
                 self.assertEqual(build.status, Build.BUILD_STATUS_SUCCESS)
+                mock_notify.assert_not_called()
 
     def test_re_extract_metadata_action_multiple(self):
         self._login()
