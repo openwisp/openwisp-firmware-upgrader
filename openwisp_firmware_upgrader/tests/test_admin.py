@@ -157,6 +157,35 @@ class TestAdmin(BaseTestAdmin, TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, "Launch mass upgrade operation")
 
+    def test_build_rejects_duplicate_inline_image_types(self):
+        self._login()
+        build = self._create_build()
+        url = reverse(f"admin:{self.app_label}_build_change", args=[build.pk])
+        image1 = self._get_simpleuploadedfile(self.FAKE_IMAGE_PATH2)
+        image1.name = f"openwrt-23.05.3-{self.TPLINK_4300_IMAGE}"
+        image2 = self._get_simpleuploadedfile(self.FAKE_IMAGE_PATH2)
+        image2.name = f"openwrt-23.05.5-{self.TPLINK_4300_IMAGE}"
+        response = self.client.post(
+            url,
+            {
+                "category": str(build.category_id),
+                "version": build.version,
+                "firmwareimage_set-TOTAL_FORMS": 2,
+                "firmwareimage_set-INITIAL_FORMS": 0,
+                "firmwareimage_set-0-file": image1,
+                "firmwareimage_set-1-file": image2,
+                "_save": "Save",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        formset = response.context["inline_admin_formsets"][0].formset
+        self.assertFormError(
+            formset.forms[1],
+            "file",
+            "An image of this type already exists for this build.",
+        )
+        self.assertFalse(build.firmwareimage_set.exists())
+
     def test_upgrade_selected_error(self):
         self._login()
         b1 = self._create_build()

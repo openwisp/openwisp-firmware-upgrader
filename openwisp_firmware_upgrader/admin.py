@@ -160,8 +160,26 @@ class CategoryAdmin(BaseVersionAdmin):
     ordering = ["-name", "-created"]
 
 
+class FirmwareImageInlineFormSet(forms.BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        seen_types = set()
+        for form in self.forms:
+            if form.errors or form.cleaned_data.get(DELETION_FIELD_NAME):
+                continue
+            image_type = form.instance.type
+            if not image_type:
+                continue
+            if image_type in seen_types:
+                form.add_error(
+                    "file", _("An image of this type already exists for this build.")
+                )
+            seen_types.add(image_type)
+
+
 class FirmwareImageInline(admin.StackedInline):
     model = FirmwareImage
+    formset = FirmwareImageInlineFormSet
     extra = 0
     show_change_link = True
     template = "admin/firmware_upgrader/firmwareimage_inline.html"

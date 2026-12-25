@@ -1041,6 +1041,24 @@ class TestModels(TestUpgraderMixin, TestCase):
         self.assertEqual(fw.compat_version, "")
         self.assertEqual(fw.source, "")
 
+    @mock.patch("openwisp_firmware_upgrader.base.models.extract_firmware_metadata")
+    def test_firmware_image_save_update_fields_excludes_file(self, mock_task):
+        fw = self._create_firmware_image(board="TP-Link WDR4300")
+        storage = FirmwareImage.file.field.storage
+        old_file_name = fw.file.name
+        self.assertTrue(storage.exists(old_file_name))
+        with self.captureOnCommitCallbacks(execute=True):
+            fw.file = self._get_simpleuploadedfile(self.FAKE_IMAGE_PATH2)
+            fw.target = "ath79/generic"
+            fw.save(update_fields=["target"])
+        fw.refresh_from_db()
+        self.assertEqual(fw.file.name, old_file_name)
+        self.assertTrue(storage.exists(old_file_name))
+        self.assertEqual(fw.target, "ath79/generic")
+        self.assertEqual(fw.board, "TP-Link WDR4300")
+        self.assertEqual(fw.extraction_status, FirmwareImage.STATUS_SUCCESS)
+        mock_task.delay.assert_not_called()
+
     def test_reset_metadata_locks_builds_before_updating_images(self):
         image = self._create_firmware_image()
         calls = []

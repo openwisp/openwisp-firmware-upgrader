@@ -567,7 +567,12 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
     def save(self, *args, **kwargs):
         persisted_file = None
         file_changed = False
-        if not self._state.adding and self.pk:
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None:
+            update_fields = tuple(update_fields)
+            kwargs["update_fields"] = update_fields
+        file_in_save = update_fields is None or "file" in update_fields
+        if not self._state.adding and self.pk and file_in_save:
             persisted_file = (
                 self.__class__.objects.filter(pk=self.pk)
                 .values_list("file", flat=True)
