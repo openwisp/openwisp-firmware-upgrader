@@ -1007,6 +1007,7 @@ class TestRealFirmwareExtraction(TestCase):
         self.assertEqual(result["target"], "ath79/generic")
         self.assertIn("tplink,tl-wdr4300-v1", result["compatible"])
         self.assertEqual(result["version"], "23.05.5")
+        self.assertEqual(result["model"], "TP-Link TL-WDR4300 v1")
 
     def test_sunxi_dtb_fallback(self):
         if not self.sunxi:

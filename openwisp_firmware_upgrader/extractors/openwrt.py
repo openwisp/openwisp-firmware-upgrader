@@ -7,6 +7,7 @@ import os
 import struct
 import tarfile
 import zlib
+from heapq import merge
 
 import fdt
 import lz4.frame as lz4frame
@@ -286,54 +287,59 @@ class OpenWrtMetadataExtractor(BaseMetadataExtractor):
     def _deep_scan_for_dtb(self, data, budget=None):
         if budget is None:
             budget = [app_settings.MAX_DEEP_SCAN_PROBES]
+        if budget[0] <= 0:
+            return None
         memlimit = app_settings.MAX_DECOMPRESSED_BYTES
         view = memoryview(data)
-        for magic, decompress_fn in self._decompressors():
-            offset = 0
+
+        def decompress_lzma(payload):
+            return self._try_decompress(
+                payload,
+                None,
+                lambda: lzma.LZMADecompressor(
+                    format=lzma.FORMAT_ALONE, memlimit=memlimit
+                ),
+            )
+
+        def iter_matches(signature, decompress_fn, rewind=0):
+            offset = rewind
             while True:
-                pos = data.find(magic, offset)
-                if pos == -1 or budget[0] <= 0:
-                    break
-                budget[0] -= 1
-                try:
-                    decompressed = decompress_fn(view[pos:])
-                    if decompressed:
-                        dtb = self._locate_dtb(decompressed, budget=budget)
-                        if dtb is not None:
-                            return dtb
-                except DecompressionLimitExceeded:
-                    raise
-                except Exception:
-                    # Deep scan probes arbitrary offsets, so failed candidates are normal.
-                    pass
+                pos = data.find(signature, offset)
+                if pos == -1:
+                    return
+                yield pos - rewind, decompress_fn
                 offset = pos + 1
+
+        matches = [
+            iter_matches(magic, decompress_fn)
+            for magic, decompress_fn in self._decompressors()
+        ]
         # LZMA-alone streams start with a properties byte followed by these
-        # dictionary-size values, so rewind one byte from each match
-        for dict_sig in (b"\x00\x00\x80\x00", b"\x00\x00\x40\x00", b"\x00\x00\x00\x01"):
-            offset = 1
-            while True:
-                pos = data.find(dict_sig, offset)
-                if pos == -1 or budget[0] <= 0:
-                    break
-                budget[0] -= 1
-                try:
-                    decompressed = self._try_decompress(
-                        view[pos - 1 :],
-                        None,
-                        lambda: lzma.LZMADecompressor(
-                            format=lzma.FORMAT_ALONE, memlimit=memlimit
-                        ),
-                    )
-                    if decompressed:
-                        dtb = self._locate_dtb(decompressed, budget=budget)
-                        if dtb is not None:
-                            return dtb
-                except DecompressionLimitExceeded:
-                    raise
-                except Exception:
-                    # Deep scan probes arbitrary offsets, so failed candidates are normal.
-                    pass
-                offset = pos + 1
+        # dictionary-size values, so rewind one byte from each match.
+        matches.extend(
+            iter_matches(signature, decompress_lzma, rewind=1)
+            for signature in (
+                b"\x00\x00\x80\x00",
+                b"\x00\x00\x40\x00",
+                b"\x00\x00\x00\x01",
+            )
+        )
+        # Probe in file order so a kernel near the front is tried first
+        for pos, decompress_fn in merge(*matches, key=lambda match: match[0]):
+            budget[0] -= 1
+            try:
+                decompressed = decompress_fn(view[pos:])
+                if decompressed:
+                    dtb = self._locate_dtb(decompressed, budget=budget)
+                    if dtb is not None:
+                        return dtb
+            except DecompressionLimitExceeded:
+                raise
+            except Exception:
+                # Deep scan probes arbitrary offsets, so failed candidates are normal
+                pass
+            if budget[0] <= 0:
+                break
         return None
 
     def _iterate_dtb_candidates(self, data, start=0, budget=None):
