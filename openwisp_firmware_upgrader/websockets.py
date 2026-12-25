@@ -74,10 +74,12 @@ class AuthenticatedWebSocketConsumer(AsyncJsonWebsocketConsumer):
         model=None,
         object_id=None,
         organization_field="organization_id",
+        allow_shared=False,
     ):
         user = self.scope["user"]
+        queryset = model.objects.filter(pk=object_id)
         if user.is_superuser:
-            return True
+            return await sync_to_async(queryset.exists)()
 
         def _check():
             if not user.is_staff:
@@ -89,13 +91,12 @@ class AuthenticatedWebSocketConsumer(AsyncJsonWebsocketConsumer):
             )
             if not has_perm:
                 return False
-            org_id = (
-                model.objects.filter(pk=object_id)
-                .values_list(organization_field, flat=True)
-                .first()
-            )
+            organization = queryset.values_list(organization_field).first()
+            if organization is None:
+                return False
+            (org_id,) = organization
             if org_id is None:
-                return True
+                return allow_shared
             return user.is_manager(str(org_id))
 
         return await sync_to_async(_check)()
@@ -397,6 +398,7 @@ class FirmwareExtractionConsumer(AuthenticatedWebSocketConsumer):
                 model=load_model("firmware_upgrader", "FirmwareImage"),
                 object_id=image_id,
                 organization_field="build__category__organization_id",
+                allow_shared=True,
             ):
                 await self.close()
                 return

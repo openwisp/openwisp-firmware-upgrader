@@ -802,6 +802,50 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         )
         await communicator.disconnect()
 
+    async def test_batch_upgrade_progress_denies_shared_build_to_staff(self):
+        other_org = await sync_to_async(self._create_org)(
+            name="Other organization", slug="other-organization"
+        )
+        device = await sync_to_async(self._create_device)(organization=other_org)
+        build = await sync_to_async(self._create_build)(organization=None)
+        image = await sync_to_async(self._create_firmware_image)(build=build)
+        batch = await sync_to_async(BatchUpgradeOperation.objects.create)(build=build)
+        await sync_to_async(UpgradeOperation.objects.create)(
+            batch=batch, device=device, image=image, status="pending"
+        )
+
+        staff = await sync_to_async(super()._create_administrator)(
+            username="staff-without-organization", email="staff@example.com"
+        )
+        administrator = await self._create_administrator()
+        consumer = BatchUpgradeProgressConsumer()
+        for user in (staff, administrator):
+            with self.subTest(user=user.username):
+                consumer.scope = {"user": user}
+                with patch.object(user, "has_perm", return_value=True):
+                    self.assertFalse(
+                        await consumer.is_user_authorized(
+                            model=BatchUpgradeOperation,
+                            object_id=batch.pk,
+                            organization_field="build__category__organization_id",
+                        )
+                    )
+
+    async def test_firmware_extraction_denies_missing_image(self):
+        administrator = await self._create_administrator()
+        consumer = FirmwareExtractionConsumer()
+        for user in (administrator, self.superuser):
+            with self.subTest(user=user.username):
+                consumer.scope = {"user": user}
+                self.assertFalse(
+                    await consumer.is_user_authorized(
+                        model=FirmwareImage,
+                        object_id=uuid4(),
+                        organization_field="build__category__organization_id",
+                        allow_shared=True,
+                    )
+                )
+
     def test_firmware_extraction_publisher(self):
         image_id = str(uuid4())
         publisher = FirmwareExtractionPublisher(image_id)
