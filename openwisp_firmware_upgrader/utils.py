@@ -121,7 +121,10 @@ def get_batch_upgrade_operations_page(
         queryset = queryset.filter(status=status)
     if organization:
         queryset = queryset.filter(device__organization_id=organization)
-    paginator = Paginator(queryset.order_by("id"), BATCH_UPGRADE_OPERATIONS_PER_PAGE)
+    # id is a random UUID: order by creation so that new operations go last
+    paginator = Paginator(
+        queryset.order_by("created", "id"), BATCH_UPGRADE_OPERATIONS_PER_PAGE
+    )
     try:
         return paginator.page(page or 1)
     except InvalidPage:

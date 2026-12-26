@@ -739,13 +739,15 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         batch = await sync_to_async(BatchUpgradeOperation.objects.create)(
             build=build, status="in-progress"
         )
+        operation_ids = []
         for index in range(25):
-            await sync_to_async(UpgradeOperation.objects.create)(
+            operation = await sync_to_async(UpgradeOperation.objects.create)(
                 device=device_fw.device,
                 image=device_fw.image,
                 batch=batch,
                 status="success" if index < 3 else "in-progress",
             )
+            operation_ids.append(str(operation.pk))
         communicator = await self._get_batch_upgrade_progress_communicator(
             str(batch.pk)
         )
@@ -754,9 +756,12 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
             await communicator.send_json_to({"type": "request_current_state", **kwargs})
             return await communicator.receive_json_from()
 
+        def get_ids(response):
+            return [operation["id"] for operation in response["operations"]]
+
         with self.subTest("first page by default"):
             response = await request_state()
-            self.assertEqual(len(response["operations"]), 20)
+            self.assertEqual(get_ids(response), operation_ids[:20])
             self.assertEqual(response["page"], 1)
             self.assertEqual(response["num_pages"], 2)
             self.assertEqual(response["total_rows"], 25)
@@ -764,12 +769,16 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
 
         with self.subTest("requested page"):
             response = await request_state(page=2)
-            self.assertEqual(len(response["operations"]), 5)
+            self.assertEqual(get_ids(response), operation_ids[20:])
             self.assertEqual(response["page"], 2)
 
         with self.subTest("filters are applied"):
             response = await request_state(status="success")
-            self.assertEqual(len(response["operations"]), 3)
+            self.assertEqual(get_ids(response), operation_ids[:3])
+            self.assertEqual(
+                {operation["status"] for operation in response["operations"]},
+                {"success"},
+            )
             self.assertEqual(response["num_pages"], 1)
             self.assertEqual(response["total_rows"], 3)
 
