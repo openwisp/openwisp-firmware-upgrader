@@ -732,6 +732,7 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         communicator.scope["user"] = MagicMock(is_authenticated=False)
         connected, _ = await communicator.connect()
         self.assertFalse(connected)
+        await communicator.disconnect()
 
     async def test_firmware_extraction_consumer_unauthorized(self):
         image = await sync_to_async(self._create_firmware_image)()
@@ -743,6 +744,7 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         communicator.scope["user"] = self.regular_user
         connected, _ = await communicator.connect()
         self.assertFalse(connected)
+        await communicator.disconnect()
 
     async def test_firmware_extraction_consumer_other_organization(self):
         org2 = await sync_to_async(self._create_org)(name="org2", slug="org2")
@@ -759,6 +761,7 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
             connected,
             "administrator of another organization must not connect",
         )
+        await communicator.disconnect()
 
     async def test_firmware_extraction_consumer_terminal_update(self):
         image = await sync_to_async(self._create_firmware_image)()

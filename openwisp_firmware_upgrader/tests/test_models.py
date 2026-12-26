@@ -111,12 +111,12 @@ class TestModels(TestUpgraderMixin, TestCase):
         fw = self._create_firmware_image(build=build)
 
         with self.subTest("fw_version blank: not appended"):
-            self.assertNotIn("(fw", str(fw))
+            self.assertEqual(str(fw), f"{build}: {fw.board}")
 
         with self.subTest("fw_version matches build version: not appended"):
             FirmwareImage.objects.filter(pk=fw.pk).update(fw_version="1.0")
             fw.refresh_from_db()
-            self.assertNotIn("(fw", str(fw))
+            self.assertEqual(str(fw), f"{build}: {fw.board}")
 
         with self.subTest("fw_version differs from build version: appended"):
             FirmwareImage.objects.filter(pk=fw.pk).update(fw_version="23.05.5")

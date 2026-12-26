@@ -327,7 +327,7 @@ class TestConvertCompatibleToTextMigration(TransactionTestCase):
         # always produce syntactically valid JSON, to simulate a
         # genuinely corrupted/unparseable stored value. compatible is
         # still a JSONField here (AlterField to TextField happens inside
-        # migration 0022 itself), so SQLite's own JSON_VALID CHECK
+        # the compatible conversion migration), so SQLite's own JSON_VALID CHECK
         # constraint must be disabled for this one write
         with connection.cursor() as cursor:
             cursor.execute("PRAGMA ignore_check_constraints = 1")
