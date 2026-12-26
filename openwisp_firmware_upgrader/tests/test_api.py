@@ -1806,6 +1806,42 @@ class TestFirmwareImageViews(TestAPIUpgraderMixin, TestCase):
         )
         self.assertNotIn("extraction_claimed_at", data)
 
+    def test_firmware_patch_preserves_concurrent_extraction_result(self):
+        claimed_at = timezone.now()
+        update = FirmwareImageSerializer.update
+
+        def update_after_extraction(serializer, instance, validated_data):
+            FirmwareImage.objects.filter(pk=instance.pk).update(
+                extraction_status=FirmwareImage.STATUS_SUCCESS,
+                extraction_claimed_at=claimed_at,
+                board="Extracted board",
+                extraction_log="Extraction finished",
+            )
+            return update(serializer, instance, validated_data)
+
+        for initial_status, expected_status in (
+            (FirmwareImage.STATUS_IN_PROGRESS, 200),
+            (FirmwareImage.STATUS_FAILED, 400),
+        ):
+            with self.subTest(initial_status=initial_status):
+                build = self._create_build(version=initial_status)
+                image = self._create_firmware_image(
+                    build=build, board="", extraction_status=initial_status
+                )
+                url = reverse("upgrader:api_firmware_detail", args=[build.pk, image.pk])
+                with mock.patch.object(
+                    FirmwareImageSerializer, "update", update_after_extraction
+                ):
+                    response = self.client.patch(
+                        url, {"board": "Manual board"}, content_type="application/json"
+                    )
+                self.assertEqual(response.status_code, expected_status)
+                image.refresh_from_db()
+                self.assertEqual(image.extraction_status, FirmwareImage.STATUS_SUCCESS)
+                self.assertEqual(image.extraction_claimed_at, claimed_at)
+                self.assertEqual(image.board, "Extracted board")
+                self.assertEqual(image.extraction_log, "Extraction finished")
+
     def test_firmware_patch_confirms_failed_metadata(self):
         image = self._create_firmware_image()
         FirmwareImage.objects.filter(pk=image.pk).update(

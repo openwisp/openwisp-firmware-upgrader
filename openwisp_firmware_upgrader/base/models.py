@@ -663,7 +663,7 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
         self._validate_file_header(original)
         self._validate_rootfs()
 
-    def confirm_metadata(self, source=None):
+    def confirm_metadata(self, source=None, update_fields=None):
         if not self.board:
             raise ValidationError(
                 {"board": _("Board is required to manually confirm this image.")}
@@ -672,7 +672,15 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
             self.source = source
         self.extraction_status = self.STATUS_MANUALLY_CONFIRMED
         self.failure_reason = ""
-        self.save()
+        if update_fields is not None:
+            update_fields = set(update_fields) | {
+                "extraction_status",
+                "failure_reason",
+                "modified",
+            }
+            if source is not None:
+                update_fields.add("source")
+        self.save(update_fields=update_fields)
         self.build.update_extraction_status()
 
     def delete(self, *args, **kwargs):
