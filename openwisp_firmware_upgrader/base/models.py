@@ -918,8 +918,14 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
             if image.file and image.file.name:
                 files_to_delete.append(image.file.name)
         if files_to_delete:
-            # Schedule file deletion after transaction is committed
-            transaction.on_commit(partial(delete_firmware_files.delay, files_to_delete))
+            # Schedule file deletion after the transaction commits.
+            def dispatch_file_deletion():
+                try:
+                    delete_firmware_files.delay(files_to_delete)
+                except Exception:
+                    logger.exception("Failed to queue firmware file deletion.")
+
+            transaction.on_commit(dispatch_file_deletion)
 
 
 class AbstractDeviceFirmware(TimeStampedEditableModel):

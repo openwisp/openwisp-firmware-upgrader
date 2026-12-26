@@ -1101,6 +1101,39 @@ class TestAdmin(BaseTestAdmin, TestCase):
                 self.assertEqual(build.status, Build.BUILD_STATUS_SUCCESS)
                 mock_notify.assert_not_called()
 
+    @mock.patch(
+        "openwisp_firmware_upgrader.tasks.delete_firmware_files.delay",
+        side_effect=RuntimeError("broker unavailable"),
+    )
+    def test_bulk_delete_with_cleanup_failure(self, mocked_delay):
+        self._login()
+        build = self._create_build()
+        remaining = self._create_firmware_image(build=build)
+        failed = self._create_firmware_image(
+            build=build,
+            type=self.TPLINK_4300_IL_IMAGE,
+            extraction_status=FirmwareImage.STATUS_FAILED,
+        )
+        build.update_extraction_status()
+        self.assertEqual(build.status, Build.BUILD_STATUS_FAILED)
+        url = reverse(f"admin:{self.app_label}_firmwareimage_changelist")
+        with self.assertLogs("openwisp_firmware_upgrader.base.models", level="ERROR"):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(
+                    url,
+                    {
+                        "action": "delete_selected",
+                        ACTION_CHECKBOX_NAME: [str(failed.pk)],
+                        "post": "yes",
+                    },
+                )
+        self.assertEqual(response.status_code, 302)
+        mocked_delay.assert_called_once_with([failed.file.name])
+        self.assertFalse(FirmwareImage.objects.filter(pk=failed.pk).exists())
+        self.assertTrue(FirmwareImage.objects.filter(pk=remaining.pk).exists())
+        build.refresh_from_db()
+        self.assertEqual(build.status, Build.BUILD_STATUS_SUCCESS)
+
     def test_re_extract_metadata_action_multiple(self):
         self._login()
         build = self._create_build()
