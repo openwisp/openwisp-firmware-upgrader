@@ -29,13 +29,21 @@ django.jQuery(function ($) {
 });
 
 let batchUpgradeOperationsInitialized = false;
+const BATCH_STATE_REFRESH_DELAY = 1000;
+let batchStateRefreshTimeout = null;
 
 function requestCurrentBatchState(websocket) {
   if (websocket.readyState === WebSocket.OPEN) {
     try {
+      // the server sends back only the page shown here, with the same filters
+      let params = new URLSearchParams(window.location.search);
       const requestMessage = {
         type: "request_current_state",
         batch_id: window.batchUpgradeId,
+        page: params.get("page") || 1,
+        status: params.get("status") || "",
+        organization: params.get("organization") || "",
+        q: params.get("q") || "",
       };
       websocket.send(JSON.stringify(requestMessage));
     } catch (error) {
@@ -109,30 +117,20 @@ function initBatchUpgradeProgressWebSockets($, batchUpgradeProgressWebSocket) {
       if (data.type === "batch_state") {
         updateBatchProgress(data.batch_status);
         if (data.operations && Array.isArray(data.operations)) {
-          // Replay the initial snapshot onto each existing row.
-          const mayAdd = snapshotMayAddRows($);
-          data.operations.forEach(function (operation) {
-            updateBatchOperationProgress(
-              {
-                operation_id: operation.id,
-                status: operation.status,
-                progress: operation.progress,
-                modified: operation.modified,
-                is_persistent: operation.is_persistent,
-                retry_count: operation.retry_count,
-                next_retry_at: operation.next_retry_at,
-                device_id: operation.device_id,
-                device_name: operation.device_name,
-                image_name: operation.image_name,
-              },
-              mayAdd,
-            );
-          });
+          reconcileOperationRows($, data.operations);
+        }
+        if (data.total_rows != null) {
+          updatePagination($, data.total_rows, data.page, data.num_pages);
         }
       } else if (data.type === "batch_status") {
         updateBatchProgress(data);
       } else if (data.type === "operation_progress") {
-        updateBatchOperationProgress(data);
+        let found = updateBatchOperationProgress(data);
+        // a new operation or a filtered table: the server decides which rows
+        // belong on this page, so ask it instead of appending rows here
+        if (!found || hasActiveFilters()) {
+          scheduleBatchStateRefresh(batchUpgradeProgressWebSocket);
+        }
       } else if (data.type === "operation_update") {
         updateBatchOperationProgress({
           operation_id: data.operation.id,
@@ -289,18 +287,111 @@ function updateBatchProgress(data) {
   }
 }
 
-function snapshotMayAddRows($) {
+function hasActiveFilters() {
   let params = new URLSearchParams(window.location.search);
-  let filtered =
-    params.has("status") ||
-    params.has("organization") ||
-    params.has("q") ||
-    params.has("page");
-  let paginated = $(".pagination").length > 0;
-  return !filtered && !paginated;
+  return ["status", "organization", "q"].some(function (name) {
+    return params.get(name);
+  });
 }
 
-function updateBatchOperationProgress(data, allowAdd = true) {
+function scheduleBatchStateRefresh(websocket) {
+  // many operations can change at once, one request covers all of them
+  if (batchStateRefreshTimeout) {
+    return;
+  }
+  batchStateRefreshTimeout = setTimeout(function () {
+    batchStateRefreshTimeout = null;
+    requestCurrentBatchState(websocket);
+  }, BATCH_STATE_REFRESH_DELAY);
+}
+
+// The snapshot holds exactly the rows of the page shown, in server order.
+function reconcileOperationRows($, operations) {
+  let tbody = $("#result_list tbody");
+  let operationIds = new Set();
+  operations.forEach(function (operation) {
+    let data = {
+      operation_id: operation.id,
+      status: operation.status,
+      progress: operation.progress,
+      modified: operation.modified,
+      is_persistent: operation.is_persistent,
+      retry_count: operation.retry_count,
+      next_retry_at: operation.next_retry_at,
+      device_id: operation.device_id,
+      device_name: operation.device_name,
+      image_name: operation.image_name,
+    };
+    operationIds.add(String(operation.id));
+    if (!updateBatchOperationProgress(data)) {
+      addNewOperationRow(data);
+    }
+    // appending an existing row moves it, this keeps the server order
+    tbody.append(getOperationRow($, operation.id));
+  });
+  tbody.find("td.status-cell[data-operation-id]").each(function () {
+    if (!operationIds.has($(this).attr("data-operation-id"))) {
+      $(this).closest("tr").remove();
+    }
+  });
+  if (!tbody.find("tr").length) {
+    tbody.append(
+      $("<tr>").append(
+        $("<td>")
+          .attr("colspan", $("#result_list thead th").length)
+          .addClass("empty-results")
+          .text(gettext("No device upgrades found.")),
+      ),
+    );
+  }
+  tbody.find("tr").each(function (index) {
+    $(this)
+      .removeClass("row1 row2")
+      .addClass(index % 2 === 0 ? "row1" : "row2");
+  });
+}
+
+function getOperationRow($, operationId) {
+  return $("#result_list tbody td.status-cell")
+    .filter(function () {
+      return $(this).attr("data-operation-id") === String(operationId);
+    })
+    .closest("tr");
+}
+
+function updatePagination($, totalRows, currentPage, numPages) {
+  $(".results-container .paginator").text(
+    interpolate(ngettext("%s upgrade operation", "%s upgrade operations", totalRows), [
+      totalRows,
+    ]),
+  );
+  $(".results-container .pagination").remove();
+  if (!numPages || numPages <= 1) {
+    return;
+  }
+  let params = new URLSearchParams(window.location.search);
+  let buildLink = function (page, text) {
+    params.set("page", page);
+    return $("<a>")
+      .attr("href", "?" + params.toString())
+      .text(text);
+  };
+  let $stepLinks = $("<span>").addClass("step-links");
+  if (currentPage > 1) {
+    $stepLinks.append(buildLink(currentPage - 1, gettext("Previous")), " ");
+  }
+  $stepLinks.append(
+    $("<span>")
+      .addClass("current-page")
+      .text(gettext("Page") + " " + currentPage + " " + gettext("of") + " " + numPages),
+  );
+  if (currentPage < numPages) {
+    $stepLinks.append(" ", buildLink(currentPage + 1, gettext("Next")));
+  }
+  $("<div>").addClass("pagination").append($stepLinks).appendTo(".results-container");
+}
+
+function updateBatchOperationProgress(data) {
   let $ = django.jQuery;
   let found = false;
   $("#result_list tbody tr").each(function () {
@@ -333,9 +424,7 @@ function updateBatchOperationProgress(data, allowAdd = true) {
       }
     }
   });
-  if (!found && allowAdd) {
-    addNewOperationRow(data);
-  }
+  return found;
 }
 
 function addNewOperationRow(data) {

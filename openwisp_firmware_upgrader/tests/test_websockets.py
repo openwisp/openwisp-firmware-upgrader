@@ -735,6 +735,117 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(response["batch_status"]["total"], 2)
         await communicator.disconnect()
 
+    async def test_batch_snapshot_is_paginated(self):
+        build = await sync_to_async(self._get_build)()
+        device_fw = await sync_to_async(self._create_device_firmware)()
+        batch = await sync_to_async(BatchUpgradeOperation.objects.create)(
+            build=build, status="in-progress"
+        )
+        operation_ids = []
+        for index in range(25):
+            operation = await sync_to_async(UpgradeOperation.objects.create)(
+                device=device_fw.device,
+                image=device_fw.image,
+                batch=batch,
+                status="success" if index < 3 else "in-progress",
+            )
+            operation_ids.append(str(operation.pk))
+        communicator = await self._get_batch_upgrade_progress_communicator(
+            str(batch.pk)
+        )
+
+        async def request_state(**kwargs):
+            await communicator.send_json_to({"type": "request_current_state", **kwargs})
+            return await communicator.receive_json_from()
+
+        def get_ids(response):
+            return [operation["id"] for operation in response["operations"]]
+
+        with self.subTest("first page by default"):
+            response = await request_state()
+            self.assertEqual(get_ids(response), operation_ids[:20])
+            self.assertEqual(response["page"], 1)
+            self.assertEqual(response["num_pages"], 2)
+            self.assertEqual(response["total_rows"], 25)
+            self.assertEqual(response["batch_status"]["total"], 25)
+
+        with self.subTest("requested page"):
+            response = await request_state(page=2)
+            self.assertEqual(get_ids(response), operation_ids[20:])
+            self.assertEqual(response["page"], 2)
+
+        with self.subTest("filters are applied"):
+            response = await request_state(status="success")
+            self.assertEqual(get_ids(response), operation_ids[:3])
+            self.assertEqual(
+                {operation["status"] for operation in response["operations"]},
+                {"success"},
+            )
+            self.assertEqual(response["num_pages"], 1)
+            self.assertEqual(response["total_rows"], 3)
+
+        with self.subTest("invalid filter values are ignored"):
+            await communicator.send_json_to(
+                {"type": "request_current_state", "organization": "invalid"}
+            )
+            self.assertTrue(await communicator.receive_nothing())
+
+        with self.subTest("malformed values do not break the snapshot"):
+            response = await request_state(page=["x"], status=["success"], q={})
+            self.assertEqual(response["page"], 1)
+            self.assertEqual(response["operations"], [])
+
+        await communicator.disconnect()
+
+    async def test_batch_snapshot_is_scoped_to_managed_organizations(self):
+        device_fw = await sync_to_async(self._create_device_firmware)()
+        org2 = await sync_to_async(self._create_org)(name="org2", slug="org2")
+        org2_device = await sync_to_async(self._create_device)(
+            name="org2-device", organization=org2, mac_address="00:11:22:33:44:66"
+        )
+        batch = await sync_to_async(BatchUpgradeOperation.objects.create)(
+            build=device_fw.image.build, status="in-progress"
+        )
+        for device in (device_fw.device, org2_device):
+            await sync_to_async(UpgradeOperation.objects.create)(
+                device=device,
+                image=device_fw.image,
+                batch=batch,
+                status="in-progress",
+            )
+        administrator = await self._create_administrator(
+            [device_fw.device.organization]
+        )
+        # TransactionTestCase flushes the database after each test, which removes
+        # the default group permissions added by the migrations
+        await sync_to_async(administrator.user_permissions.add)(
+            await sync_to_async(Permission.objects.get)(
+                codename=f"change_{BatchUpgradeOperation._meta.model_name}"
+            )
+        )
+
+        async def get_state(user):
+            communicator = await self._get_batch_upgrade_progress_communicator(
+                str(batch.pk), user=user
+            )
+            await communicator.send_json_to({"type": "request_current_state"})
+            response = await communicator.receive_json_from()
+            await communicator.disconnect()
+            return response
+
+        with self.subTest("organization manager"):
+            response = await get_state(administrator)
+            self.assertEqual(
+                [operation["device_id"] for operation in response["operations"]],
+                [str(device_fw.device.pk)],
+            )
+            self.assertEqual(response["total_rows"], 1)
+
+        with self.subTest("superuser"):
+            response = await get_state(self.superuser)
+            self.assertEqual(len(response["operations"]), 2)
+            self.assertEqual(response["total_rows"], 2)
+
     @patch(_mock_upgrade, return_value=True)
     @patch(_mock_connect, return_value=True)
     async def test_device_snapshot_includes_pending(self, *args):
