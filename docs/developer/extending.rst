@@ -402,7 +402,7 @@ used.
 
 To write your own extractor, subclass ``BaseMetadataExtractor``
 (``openwisp_firmware_upgrader.extractors.base.BaseMetadataExtractor``) and
-implement ``extract()``:
+implement ``extract_from_image()``:
 
 .. code-block:: python
 
@@ -411,7 +411,7 @@ implement ``extract()``:
 
 
     class MyMetadataExtractor(BaseMetadataExtractor):
-        def extract(self):
+        def extract_from_image(self):
             return {
                 "model": "...",  # board identifier, stored in the "board" field
                 "compatible": ["..."],  # list of compatible strings
@@ -464,9 +464,10 @@ treats a model found by an independent DTB scan as confirmed, overriding
 the fwtool trailer's board value with it. If ``model`` is present but
 ``model_confirmed`` is not explicitly set to ``True`` (and ``source`` is
 not ``"dtb"``), the image is stored with extraction status *Incomplete*
-rather than *Success*. Incomplete images are still paired with matching
-devices automatically, but the unverified board value is worth reviewing
-manually.
+rather than *Success*. Incomplete images can still be paired automatically
+with matching devices. Images with a compatibility version greater than
+``1.0`` must be assigned manually from the device's *Firmware* tab. The
+unverified board value is worth reviewing manually.
 
 API Views
 ---------

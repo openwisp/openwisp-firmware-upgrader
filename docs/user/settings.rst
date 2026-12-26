@@ -44,6 +44,9 @@ documentation regarding automatic retries for known errors
 Timeout for the background tasks which perform firmware upgrades and
 firmware metadata extraction.
 
+Celery's soft time limit is 25 minutes by default. If the timeout handler
+runs, it marks the upgrade operation or firmware image as failed.
+
 If for some unexpected reason an upgrade or metadata extraction remains
 stuck for more than 25 minutes, the operation will be flagged as failed
 and the task will be killed.
@@ -255,14 +258,14 @@ consuming all available memory, e.g.:
 
 **Notes**:
 
-- ``OPENWISP_FIRMWARE_UPGRADER_MAX_KERNEL_BYTES`` and
-  ``OPENWISP_FIRMWARE_UPGRADER_MAX_DECOMPRESSED_BYTES`` are per-task
-  memory ceilings, not global ones. Each is tracked cumulatively for the
-  whole task, not reset per decompression attempt. Multiple metadata
-  extraction tasks can run concurrently within the same Celery worker.
-  Size the worker concurrency and the container memory limit so that
-  ``concurrency * (MAX_KERNEL_BYTES + MAX_DECOMPRESSED_BYTES)`` fits
-  within the available memory.
+- ``OPENWISP_FIRMWARE_UPGRADER_MAX_KERNEL_BYTES`` limits the input image
+  size. ``OPENWISP_FIRMWARE_UPGRADER_MAX_DECOMPRESSED_BYTES`` limits the
+  cumulative decompressed output for the whole extraction task. Multiple
+  metadata extraction tasks can run concurrently within the same Celery
+  worker. Use ``concurrency * (MAX_KERNEL_BYTES +
+  MAX_DECOMPRESSED_BYTES)`` as a starting estimate. Allow additional
+  memory for temporary copies and decompressor state in each concurrent
+  task, as well as for worker overhead.
 
 ``OPENWISP_FIRMWARE_UPGRADER_MAX_TRAILER_PROBES``
 -------------------------------------------------
@@ -327,10 +330,11 @@ many false DTB signatures from causing excessive CPU work, e.g.:
 **default**: ``100``
 ============ =======
 
-Number of firmware images dispatched per Celery task when
+Number of firmware images dispatched per dispatch task when
 ``queue_unconfirmed_extractions`` re-queues images stuck in the
-``unconfirmed`` extraction status. This avoids flooding the broker with
-one task per image on installs with a larger backlog, e.g.:
+``unconfirmed`` extraction status. This spreads the dispatch work across
+multiple Celery tasks. Each image is still queued as a separate extraction
+task, e.g.:
 
 .. code-block:: python
 

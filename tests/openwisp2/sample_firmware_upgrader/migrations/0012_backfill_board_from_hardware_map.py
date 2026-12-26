@@ -11,7 +11,7 @@ from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 from openwisp_notifications.signals import notify
 
-from openwisp_firmware_upgrader.hardware import OPENWRT_FIRMWARE_IMAGE_MAP
+from openwisp_firmware_upgrader.hardware import BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP
 from openwisp_firmware_upgrader.swapper import load_model
 
 logger = logging.getLogger(__name__)

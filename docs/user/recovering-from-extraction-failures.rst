@@ -32,8 +32,8 @@ can be disabled with
 :ref:`OPENWISP_FIRMWARE_UPGRADER_QUEUE_UNCONFIRMED_ON_WORKER_READY
 <openwisp_firmware_upgrader_queue_unconfirmed_on_worker_ready>`.
 
-To avoid worker process re-queuing the entire backlog on the same restart,
-this is guarded by a short-lived cache lock (see
+To avoid every worker process re-queuing the entire backlog on the same
+restart, this is guarded by a short-lived cache lock (see
 :ref:`OPENWISP_FIRMWARE_UPGRADER_QUEUE_UNCONFIRMED_LOCK_TIMEOUT
 <openwisp_firmware_upgrader_queue_unconfirmed_lock_timeout>`). This only
 works as intended if ``CACHES`` is configured with a backend shared across
@@ -51,6 +51,7 @@ Celery Beat, e.g.:
 
     from datetime import timedelta
 
+    CELERY_BEAT_SCHEDULE = globals().get("CELERY_BEAT_SCHEDULE", {})
     CELERY_BEAT_SCHEDULE.update(
         {
             "queue_unconfirmed_extractions": {
