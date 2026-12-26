@@ -19,7 +19,8 @@ if app_settings.CUSTOM_OPENWRT_IMAGES:
 else:  # pragma: no cover
     OPENWRT_FIRMWARE_IMAGE_MAP = OrderedDict()
 
-OPENWRT_FIRMWARE_IMAGE_MAP.update(
+BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP = OrderedDict()
+BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP.update(
     OrderedDict(
         (
             (
@@ -711,7 +712,7 @@ OPENWRT_FIRMWARE_IMAGE_MAP.update(
         )
     )
 )
-
+OPENWRT_FIRMWARE_IMAGE_MAP.update(BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP)
 # OpenWrt only for now, in the future we'll merge
 # different dictionaries representing different firmwares
 # eg: AirOS, Raspbian

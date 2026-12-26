@@ -227,6 +227,67 @@ class TestSingleBoardReconciliationMigration(TransactionTestCase):
             with self.subTest("build status reflects the successful image"):
                 self.assertEqual(image.build.status, "success")
 
+    def test_custom_hardware_map_backfill(self):
+        custom_type = "custom-board-sysupgrade.bin"
+        empty_type = "custom-no-board-sysupgrade.bin"
+        custom_images = {
+            _SINGLE_BOARD_TYPE: {
+                "label": "Custom override",
+                "boards": ("Custom override",),
+            },
+            custom_type: {"label": "Custom board", "boards": ("Custom board",)},
+            empty_type: {"label": "No board", "boards": ()},
+        }
+        executor = MigrationExecutor(connection)
+        old_apps = executor.loader.project_state(
+            (self.app_label, self.migrate_from)
+        ).apps
+        FirmwareImage = old_apps.get_model(self.app_label, "FirmwareImage")
+        build_id = FirmwareImage.objects.get(pk=self.image_pk).build_id
+        custom_pk = FirmwareImage.objects.create(
+            build_id=build_id,
+            type=custom_type,
+            file="firmware/fake-custom-board-image.bin",
+        ).pk
+        empty_pk = FirmwareImage.objects.create(
+            build_id=build_id,
+            type=empty_type,
+            file="firmware/fake-no-board-image.bin",
+        ).pk
+        # the combined hardware map is populated when hardware.py is imported
+        with (
+            self.settings(OPENWISP_CUSTOM_OPENWRT_IMAGES=custom_images),
+            mock.patch.dict(
+                OPENWRT_FIRMWARE_IMAGE_MAP,
+                {
+                    custom_type: custom_images[custom_type],
+                    empty_type: custom_images[empty_type],
+                },
+            ),
+            mock.patch(_MOCK_EXTRACT_DELAY),
+            mock.patch(_MOCK_NOTIFY),
+            mock.patch(_MOCK_QUEUE_DELAY),
+        ):
+            call_command("migrate", self.app_label, self.migrate_to, verbosity=0)
+        FirmwareImage = apps.get_model(self.app_label, "FirmwareImage")
+        with self.subTest("custom-only entry records the custom source"):
+            image = FirmwareImage.objects.get(pk=custom_pk)
+            self.assertEqual(image.board, "Custom board")
+            self.assertEqual(image.source, "custom hardware map")
+            self.assertEqual(image.extraction_status, "success")
+
+        with self.subTest("built-in entry takes precedence"):
+            image = FirmwareImage.objects.get(pk=self.image_pk)
+            self.assertEqual(
+                image.board, OPENWRT_FIRMWARE_IMAGE_MAP[_SINGLE_BOARD_TYPE]["boards"][0]
+            )
+            self.assertEqual(image.source, "hardware map")
+
+        with self.subTest("entry without boards stays unconfirmed"):
+            image = FirmwareImage.objects.get(pk=empty_pk)
+            self.assertEqual(image.board, "")
+            self.assertEqual(image.extraction_status, "unconfirmed")
+
 
 class TestConvertCompatibleToTextMigration(TransactionTestCase):
     app_label = "firmware_upgrader"

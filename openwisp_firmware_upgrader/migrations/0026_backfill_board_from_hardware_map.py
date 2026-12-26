@@ -11,7 +11,7 @@ from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 from openwisp_notifications.signals import notify
 
-from openwisp_firmware_upgrader.hardware import OPENWRT_FIRMWARE_IMAGE_MAP
+from openwisp_firmware_upgrader.hardware import BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP
 from openwisp_firmware_upgrader.swapper import load_model
 
 logger = logging.getLogger(__name__)
@@ -131,12 +131,12 @@ def _send_multi_board_notifications(app_config, affected_pks, **kwargs):
             )
         except Exception:
             logger.exception(
-                "Failed to send multi-board reconcilation notification for image %s",
+                "Failed to send multi-board reconciliation notification for image %s",
                 image.pk,
             )
 
 
-# imports OPENWRT_FIRMWARE_IMAGE_MAP from the deprecated hardware.py module
+# imports BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP from the deprecated hardware.py module
 # on purpose. hardware.py is staying for now, so this is safe. When it is
 # eventually removed, this migration must be updated first, or a fresh
 # migrate from zero will break.
@@ -146,40 +146,29 @@ def backfill_board_from_hardware_map(apps, schema_editor):
     affected_pks = []
     recompute_build_ids = []
 
-    for image_type, info in OPENWRT_FIRMWARE_IMAGE_MAP.items():
-        boards = info["boards"]
+    # accept a dict or a list of (image_type, info) pairs.
+    custom_images = dict(
+        getattr(settings, "OPENWISP_CUSTOM_OPENWRT_IMAGES", None) or ()
+    )
+    # built-in entries take precedence when a key appears in both maps.
+    image_map = {**custom_images, **BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP}
+    for image_type, info in image_map.items():
+        # custom entries may be incomplete, treat a missing "boards" key
+        # as no boards rather than raising an error.
+        boards = info.get("boards", ())
         if len(boards) == 1:
-            recompute_build_ids.extend(
-                _update_single_board(
-                    FirmwareImage, image_type, boards[0], "hardware map"
-                )
+            source = (
+                "hardware map"
+                if image_type in BUILTIN_OPENWRT_FIRMWARE_IMAGE_MAP
+                else "custom hardware map"
             )
-        else:
+            recompute_build_ids.extend(
+                _update_single_board(FirmwareImage, image_type, boards[0], source)
+            )
+        elif len(boards) > 1:
             affected_pks.extend(
                 _write_multi_board_log(FirmwareImage, image_type, list(boards))
             )
-
-    custom_images = getattr(settings, "OPENWISP_CUSTOM_OPENWRT_IMAGES", None)
-    if custom_images:
-        # accept a dict or a list of (image_type, info) pairs, the same
-        # shape as FIRMWARE_IMAGE_TYPE_CHOICES in 0001_initial.py
-        if not isinstance(custom_images, dict):
-            custom_images = dict(custom_images)
-        for image_type, info in custom_images.items():
-            # unlike the hardware map, this comes from user config and may be
-            # incomplete, so a missing 'boards" key is treated as no boards
-            # rather than raising
-            boards = info.get("boards", ())
-            if len(boards) == 1:
-                recompute_build_ids.extend(
-                    _update_single_board(
-                        FirmwareImage, image_type, boards[0], "custom hardware map"
-                    )
-                )
-            elif len(boards) > 1:
-                affected_pks.extend(
-                    _write_multi_board_log(FirmwareImage, image_type, list(boards))
-                )
     # build status recomputed here, not in post_migrate below: MigrationExecutor.migrate()
     # never emits post_migrate, which would leave builds stuck stale
     affected_build_ids = set(recompute_build_ids) | set(
