@@ -11,12 +11,20 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.AddField(
+            model_name="firmwareimage",
+            name="extraction_claimed_at",
+            field=models.DateTimeField(
+                blank=True, null=True, verbose_name="extraction claimed at"
+            ),
+        ),
+        migrations.AddField(
             model_name="build",
             name="status",
             field=models.CharField(
                 choices=[
                     ("analyzing", "Analyzing"),
                     ("success", "Success"),
+                    ("incomplete", "Incomplete"),
                     ("failed", "Failed"),
                     ("invalid", "Invalid"),
                     ("manually_confirmed", "Manually Confirmed"),
@@ -55,6 +63,7 @@ class Migration(migrations.Migration):
                     ("unconfirmed", "Unconfirmed"),
                     ("in_progress", "In Progress"),
                     ("success", "Success"),
+                    ("incomplete", "Incomplete"),
                     ("failed", "Failed"),
                     ("manually_confirmed", "Manually Confirmed"),
                     ("invalid", "Invalid"),

@@ -230,7 +230,7 @@ class TestOrgAPIMixin(BaseTestOrgAPIMixin):
 class TestMultiBoardReconciliationMigration(BaseTestMultiBoardReconciliationMigration):
     app_label = "sample_firmware_upgrader"
     migrate_from = "0007_batchupgradeoperation_initiated_by"
-    migrate_to = "0013_firmwareimage_extraction_claimed_at"
+    migrate_to = "0012_backfill_board_from_hardware_map"
     migrate_to_dependency = "0011_backfill_extraction_status"
     reconciliation_migration = (
         "openwisp2.sample_firmware_upgrader.migrations."
@@ -247,7 +247,7 @@ class TestSingleBoardReconciliationMigration(
 ):
     app_label = "sample_firmware_upgrader"
     migrate_from = "0007_batchupgradeoperation_initiated_by"
-    migrate_to = "0013_firmwareimage_extraction_claimed_at"
+    migrate_to = "0012_backfill_board_from_hardware_map"
     backfill_migration = (
         "openwisp2.sample_firmware_upgrader.migrations.0011_backfill_extraction_status"
     )
@@ -256,7 +256,7 @@ class TestSingleBoardReconciliationMigration(
 class TestConvertCompatibleToTextMigration(BaseTestConvertCompatibleToTextMigration):
     app_label = "sample_firmware_upgrader"
     migrate_from = "0009_alter_firmwareimage_board_and_more"
-    migrate_to = "0013_firmwareimage_extraction_claimed_at"
+    migrate_to = "0012_backfill_board_from_hardware_map"
 
 
 class TestBackfillExtractionStatusMigration(BaseTestBackfillExtractionStatusMigration):
