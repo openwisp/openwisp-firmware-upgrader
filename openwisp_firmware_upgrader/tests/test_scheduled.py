@@ -897,16 +897,16 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
     def test_worker_rechecks_single_upgrade_permission(self, dispatch):
         device_fw = self._create_device_firmware()
         build = device_fw.image.build
-        administrator = self._create_administrator(
-            organizations=[build.category.organization]
-        )
-        self._grant_batch_launch_permissions(administrator)
-        batch = self._create_scheduled_batch(build=build, initiated_by=administrator)
+        operator = self._create_operator(organizations=[build.category.organization])
+        # Operators cannot launch upgrades by default. Grant both permissions
+        # directly so the test can revoke one without changing the group.
+        self._grant_batch_launch_permissions(operator)
+        batch = self._create_scheduled_batch(build=build, initiated_by=operator)
         with time_travel(batch.scheduled_at + timedelta(seconds=1)):
             tasks.execute_scheduled_upgrades.run()
         dispatch.assert_called_once()
 
-        administrator.user_permissions.remove(
+        operator.user_permissions.remove(
             Permission.objects.get(
                 content_type__app_label=UpgradeOperation._meta.app_label,
                 codename=f"add_{UpgradeOperation._meta.model_name}",
