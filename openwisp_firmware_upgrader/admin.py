@@ -10,7 +10,6 @@ from django.contrib import admin, messages
 from django.contrib.admin.actions import delete_selected
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.paginator import InvalidPage, Paginator
 from django.core.serializers.json import DjangoJSONEncoder
 from django.forms.formsets import DELETION_FIELD_NAME
 from django.http import Http404, JsonResponse
@@ -46,7 +45,11 @@ from .filters import (
     LocationFilter,
 )
 from .swapper import load_model
-from .utils import get_upgrader_schema_for_device, reinterpret_in_timezone
+from .utils import (
+    get_batch_upgrade_operations_page,
+    get_upgrader_schema_for_device,
+    reinterpret_in_timezone,
+)
 from .widgets import (
     FirmwareSchemaWidget,
     MassUpgradeSelect2Widget,
@@ -730,13 +733,6 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     change_form_template = (
         "admin/firmware_upgrader/batch_upgrade_operation_change_form.html"
     )
-    device_upgrades_per_page = 20
-
-    def get_upgrade_operations(self, request, obj):
-        qs = obj.upgradeoperation_set.select_related("device", "image")
-        if request.user.is_superuser:
-            return qs
-        return qs.filter(device__organization_id__in=request.user.organizations_managed)
 
     def changelist_view(self, request, extra_context=None):
         extra_context = extra_context or {}
@@ -804,17 +800,6 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
 
             filter_specs.append(OrganizationFilter())
         return filter_specs
-
-    def _paginate_operations(self, upgrades_qs, page_param, per_page=None):
-        """Paginate ``upgrades_qs`` returning (page_obj, paginator, object_list)."""
-        per_page = per_page or self.device_upgrades_per_page
-        paginator = Paginator(upgrades_qs.order_by("id"), per_page)
-        page_number = page_param or 1
-        try:
-            page_obj = paginator.page(page_number)
-        except InvalidPage:
-            page_obj = paginator.page(1)
-        return page_obj, paginator, page_obj.object_list
 
     def get_urls(self):
         opts = self.model._meta
@@ -932,26 +917,22 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         extra_context = extra_context or {}
         obj = self.get_object(request, object_id)
         if obj:
-            upgrades_qs = self.get_upgrade_operations(request, obj)
-            search_query = request.GET.get("q", "")
-            if search_query:
-                upgrades_qs = upgrades_qs.filter(device__name__icontains=search_query)
-            # Get current filter values
             current_status = request.GET.get("status", "")
             current_org = request.GET.get("organization", "")
-            # apply filters to queryset
-            if current_status:
-                upgrades_qs = upgrades_qs.filter(status=current_status)
-            if current_org:
-                upgrades_qs = upgrades_qs.filter(device__organization_id=current_org)
             show_next_retry = obj.is_persistent
-            # build filter specs and paginate results
             filter_specs = self._build_filter_specs(
                 request, obj, current_status, current_org
             )
-            page_obj, paginator, upgrade_operations = self._paginate_operations(
-                upgrades_qs, request.GET.get("page", 1)
+            page_obj = get_batch_upgrade_operations_page(
+                obj,
+                request.user,
+                page=request.GET.get("page", 1),
+                status=current_status,
+                organization=current_org,
+                search=request.GET.get("q", ""),
             )
+            paginator = page_obj.paginator
+            upgrade_operations = page_obj.object_list
             upgrade_operation_app_label = UpgradeOperation._meta.app_label
             extra_context.update(
                 {
