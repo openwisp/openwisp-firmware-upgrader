@@ -1150,6 +1150,9 @@ class DeviceFirmwareInline(
         Adding or changing the firmware can start an upgrade, so both
         actions use the same permission check.
         """
+        # Changing DeviceFirmware can start an upgrade. We use the permission
+        # to add UpgradeOperation objects to decide who can launch upgrades.
+        # DeviceFirmware change permission alone must not allow users to bypass it.
         return (
             super().has_add_permission(request, obj)
             and super().has_change_permission(request, obj)
