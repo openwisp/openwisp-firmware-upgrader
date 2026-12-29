@@ -45,6 +45,7 @@ from .filters import (
     GroupFilter,
     LocationFilter,
 )
+from .permissions import upgrade_permissions
 from .swapper import load_model
 from .utils import get_upgrader_schema_for_device, reinterpret_in_timezone
 from .widgets import (
@@ -450,8 +451,7 @@ class BuildAdmin(BaseAdmin):
         )
 
     def has_batch_upgrade_permission(self, request):
-        opts = BatchUpgradeOperation._meta
-        return request.user.has_perm(f"{opts.app_label}.add_{opts.model_name}")
+        return request.user.has_perms(upgrade_permissions(batch=True))
 
 
 class UpgradeOperationForm(forms.ModelForm):
@@ -1143,6 +1143,24 @@ class DeviceFirmwareInline(
 
     def _get_conditional_queryset(self, request, obj, select_related=False):
         return bool(obj)
+
+    def _can_upgrade(self, request, obj):
+        """Check whether the user can start an upgrade from the firmware inline.
+
+        Adding or changing the firmware can start an upgrade, so both
+        actions use the same permission check.
+        """
+        return (
+            super().has_add_permission(request, obj)
+            and super().has_change_permission(request, obj)
+            and request.user.has_perms(upgrade_permissions())
+        )
+
+    def has_add_permission(self, request, obj=None):
+        return self._can_upgrade(request, obj)
+
+    def has_change_permission(self, request, obj=None):
+        return self._can_upgrade(request, obj)
 
     def get_formset(self, request, obj=None, **kwargs):
         formset = super().get_formset(request, obj=obj, **kwargs)
