@@ -3,6 +3,7 @@ from datetime import timezone as datetime_timezone
 from unittest import mock
 
 from celery.exceptions import Retry, SoftTimeLimitExceeded
+from django.db import DatabaseError
 from django.test import TransactionTestCase
 from django.utils import timezone
 
@@ -556,3 +557,24 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                 self.assertIn("Attempt started at 2026-12-30 14:25:00 UTC.", op.log)
                 self.assertIn(f"Attempt {end} at 2026-12-30 14:32:00 UTC.", op.log)
                 op.delete()
+
+    def test_timestamp_write_failure_preserves_retry(self):
+        device_fw = self._create_device_firmware()
+        op = UpgradeOperation.objects.create(
+            device=device_fw.device, image=device_fw.image, status="in-progress"
+        )
+        with mock.patch.object(
+            UpgradeOperation,
+            "log_attempt",
+            side_effect=[True, DatabaseError("database unavailable")],
+        ), mock.patch.object(
+            UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
+        ), mock.patch.object(
+            tasks.upgrade_firmware, "retry", side_effect=Retry()
+        ) as retry, mock.patch(
+            "openwisp_firmware_upgrader.tasks.logger.exception"
+        ) as logged:
+            with self.assertRaises(Retry):
+                tasks.upgrade_firmware.run(op.pk)
+        retry.assert_called_once()
+        logged.assert_called_once()

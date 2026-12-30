@@ -4,6 +4,7 @@ import swapper
 from celery import shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import DatabaseError
 from django.utils.translation import gettext_lazy as _
 
 from openwisp_utils.tasks import OpenwispCeleryTask
@@ -67,6 +68,11 @@ def upgrade_firmware(self, operation_id):
                 operation.log_attempt()
             except ObjectDoesNotExist:
                 pass
+            except DatabaseError:
+                logger.exception(
+                    "Could not log the end of the attempt for UpgradeOperation %s",
+                    operation_id,
+                )
 
 
 @shared_task(bind=True, soft_time_limit=app_settings.TASK_TIMEOUT)
