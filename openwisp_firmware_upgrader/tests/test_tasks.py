@@ -150,13 +150,19 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             )
 
     def _create_pending_op(
-        self, device_fw=None, retry_count=1, next_retry_at=None, is_persistent=True
+        self,
+        device_fw=None,
+        retry_count=1,
+        next_retry_at=None,
+        is_persistent=True,
+        **kwargs,
     ):
         return super()._create_pending_op(
             device_fw=device_fw,
             is_persistent=is_persistent,
             retry_count=retry_count,
             next_retry_at=next_retry_at or timezone.now() - timedelta(minutes=1),
+            **kwargs,
         )
 
     @mock.patch("openwisp_firmware_upgrader.tasks.retry_pending_upgrade.apply_async")
@@ -238,26 +244,90 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         self.assertIsNotNone(op.next_retry_at)
         self.assertLessEqual(op.next_retry_at, now)
 
+    @mock.patch("openwisp_firmware_upgrader.tasks.upgrade_firmware.apply_async")
+    def test_retry_resumes_waiting_batch(self, mocked_upgrade):
+        batch = self._create_batch_upgrade_operation(
+            status="in-progress", is_persistent=True
+        )
+        op = self._create_pending_op(batch=batch)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "waiting")
+        tasks.retry_pending_upgrade.run(op.pk)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "in-progress")
+        mocked_upgrade.assert_called_once()
+
+    @mock.patch(
+        "openwisp_firmware_upgrader.tasks.upgrade_firmware.apply_async",
+        side_effect=RuntimeError("broker down"),
+    )
+    def test_failed_retry_keeps_batch_waiting(self, mocked_upgrade):
+        batch = self._create_batch_upgrade_operation(
+            status="in-progress", is_persistent=True
+        )
+        op = self._create_pending_op(batch=batch)
+        with self.assertRaises(RuntimeError):
+            tasks.retry_pending_upgrade.run(op.pk)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "waiting")
+
     @mock.patch("openwisp_firmware_upgrader.tasks.retry_pending_upgrade.apply_async")
     def test_check_recovers_stale_claim(self, mocked_dispatch):
         options = app_settings.PERSISTENT_RETRY_OPTIONS
         now = timezone.now()
-        op = self._create_pending_op()
+        batch = self._create_batch_upgrade_operation(
+            status="in-progress", is_persistent=True
+        )
+        op = self._create_pending_op(batch=batch)
         UpgradeOperation.objects.filter(pk=op.pk).update(
             status="in-progress",
             next_retry_at=None,
             claimed_at=now - timedelta(seconds=options["claim_timeout"] + 1),
         )
+        BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="in-progress")
         with time_travel(now):
             tasks.check_pending_upgrades.run()
         op.refresh_from_db()
         self.assertEqual(op.status, "pending")
         self.assertIsNone(op.claimed_at)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "waiting")
         self.assertGreater(op.next_retry_at, now)
         mocked_dispatch.assert_not_called()
         with time_travel(now + timedelta(seconds=options["base_delay"] + 1)):
             tasks.check_pending_upgrades.run()
         mocked_dispatch.assert_called_once()
+
+    @mock.patch("openwisp_firmware_upgrader.tasks.retry_pending_upgrade.apply_async")
+    def test_stale_claim_keeps_running_batch(self, mocked_dispatch):
+        options = app_settings.PERSISTENT_RETRY_OPTIONS
+        now = timezone.now()
+        env = self._create_upgrade_env()
+        batch = self._create_batch_upgrade_operation(
+            build=env["build2"], status="in-progress", is_persistent=True
+        )
+        stale_op = self._create_pending_op(device_fw=env["device_fw1"], batch=batch)
+        running_op = self._create_upgrade_operation(
+            device_fw=env["device_fw2"],
+            batch=batch,
+            status="in-progress",
+            is_persistent=True,
+            claimed_at=now,
+        )
+        UpgradeOperation.objects.filter(pk=stale_op.pk).update(
+            status="in-progress",
+            next_retry_at=None,
+            claimed_at=now - timedelta(seconds=options["claim_timeout"] + 1),
+        )
+        BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="in-progress")
+        with time_travel(now):
+            tasks.check_pending_upgrades.run()
+        stale_op.refresh_from_db()
+        running_op.refresh_from_db()
+        batch.refresh_from_db()
+        self.assertEqual(stale_op.status, "pending")
+        self.assertEqual(running_op.status, "in-progress")
+        self.assertEqual(batch.status, "in-progress")
 
     @mock.patch("openwisp_firmware_upgrader.tasks.retry_pending_upgrade.apply_async")
     def test_check_leaves_post_flash_claim(self, mocked_dispatch):

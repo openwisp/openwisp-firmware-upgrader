@@ -417,7 +417,7 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(exec_command.call_count, 0)
         self.assertEqual(putfo.call_count, 0)
         self.assertEqual(get_working_connection.call_count, 2)
-        self.assertEqual(upgrade_op.status, "failed")
+        self.assertEqual(upgrade_op.status, "unavailable")
         device_conn_error = (
             "Failed to establish connection with the device,"
             " tried all DeviceConnections."
@@ -429,7 +429,7 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
             ),
             f"Detected a recoverable failure: {device_conn_error}",
             "The upgrade operation will be retried soon.",
-            f"Max retries exceeded. Upgrade failed: {device_conn_error}",
+            f"Max retries exceeded. Could not connect to the device: {device_conn_error}",
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)
@@ -474,7 +474,7 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
                 f" Error: {conn2.failure_reason}"
             ),
             (
-                "Max retries exceeded. Upgrade failed:"
+                "Max retries exceeded. Could not connect to the device:"
                 " Failed to establish connection with the device,"
                 " tried all DeviceConnections."
             ),

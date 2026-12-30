@@ -85,7 +85,7 @@ IN_PROGRESS_DELETE_MESSAGE = _(
     "Some selected operations are still in progress and cannot be deleted. "
     "Remove them from the selection and try again."
 )
-IN_PROGRESS_STATUS = UpgradeOperation.CANCELLABLE_STATUS
+IN_PROGRESS_STATUS = (*UpgradeOperation.CANCELLABLE_STATUS, "waiting")
 
 
 class BaseAdmin(MultitenantAdminMixin, TimeReadonlyAdminMixin, admin.ModelAdmin):
@@ -909,7 +909,11 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     def _get_batch_action_context(self, request, obj):
         opts = self.model._meta
         can_change = request.user.has_perm(f"{opts.app_label}.change_{opts.model_name}")
-        show_actions = can_change and obj.status in ("scheduled", "in-progress")
+        show_actions = can_change and obj.status in (
+            "scheduled",
+            "in-progress",
+            "waiting",
+        )
         context = {"show_batch_actions": show_actions}
         if not show_actions:
             return context

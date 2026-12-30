@@ -788,7 +788,7 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
                 batch_status = response
                 break
         self.assertIsNotNone(batch_status)
-        self.assertEqual(batch_status["status"], "in-progress")
+        self.assertEqual(batch_status["status"], "waiting")
         self.assertEqual(batch_status["pending"], 1)
         self.assertEqual(batch_status["completed"], 0)
         self.assertEqual(batch_status["total"], 1)

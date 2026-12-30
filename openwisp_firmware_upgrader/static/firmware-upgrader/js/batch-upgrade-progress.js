@@ -177,6 +177,9 @@ function updateBatchProgress(data) {
         statusClass = FW_UPGRADE_CSS_CLASSES.SCHEDULED;
         showPercentageText = false;
         break;
+      case FW_UPGRADE_STATUS.WAITING:
+        statusClass = FW_UPGRADE_CSS_CLASSES.WAITING;
+        break;
       case FW_UPGRADE_STATUS.SUCCESS:
         progressPercentage = 100;
         statusClass = FW_UPGRADE_CSS_CLASSES.COMPLETED_SUCCESSFULLY;
@@ -268,6 +271,9 @@ function updateBatchProgress(data) {
         break;
       case FW_UPGRADE_STATUS.IN_PROGRESS:
         displayStatus = FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS;
+        break;
+      case FW_UPGRADE_STATUS.WAITING:
+        displayStatus = FW_UPGRADE_DISPLAY_STATUS.WAITING;
         break;
       case FW_UPGRADE_STATUS.SCHEDULED:
         displayStatus = FW_UPGRADE_DISPLAY_STATUS.SCHEDULED;
@@ -466,6 +472,11 @@ function initializeMainProgressBar($) {
           break;
         case FW_UPGRADE_DISPLAY_STATUS.IN_PROGRESS:
           statusClass = FW_UPGRADE_CSS_CLASSES.IN_PROGRESS;
+          showPercentageText = true;
+          progressPercentage = 0;
+          break;
+        case FW_UPGRADE_DISPLAY_STATUS.WAITING:
+          statusClass = FW_UPGRADE_CSS_CLASSES.WAITING;
           showPercentageText = true;
           progressPercentage = 0;
           break;

@@ -338,6 +338,7 @@ class DeviceUpgradeProgressConsumer(AuthenticatedWebSocketConsumer):
                             "pending",
                             "success",
                             "failed",
+                            "unavailable",
                             "aborted",
                             "cancelled",
                         ],

@@ -19,9 +19,10 @@ How it works
 ------------
 
 When a device cannot be reached, its upgrade waits in the ``pending``
-state instead of failing. OpenWISP tries it again automatically, while the
-mass upgrade remains in progress until every device has finished or been
-cancelled.
+state instead of failing. OpenWISP tries it again automatically. While no
+device is being upgraded and some are waiting for retry, the mass upgrade
+shows ``waiting for devices``. It stays open until every device has
+finished or been cancelled.
 
 After the normal immediate retries are exhausted, OpenWISP records the
 next attempt in ``next_retry_at`` and increments ``retry_count``. By
@@ -33,9 +34,9 @@ recovers an upgrade left ``in-progress`` by a terminated worker.
 .. image:: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/persistent-upgrades/mass-upgrade.png
     :target: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/persistent-upgrades/mass-upgrade.png
 
-The mass-upgrade page above stays ``in progress`` while one device is
-still ``pending``, reporting ``2 complete, 1 pending`` and keeping the
-batch open until the offline device is retried successfully or cancelled.
+The mass-upgrade page above stays open while one device is still
+``pending``, reporting ``2 complete, 1 pending`` until the offline device
+is retried successfully or cancelled.
 
 See :doc:`upgrade-status` for the full operation state machine and the
 meaning of the ``pending`` state.

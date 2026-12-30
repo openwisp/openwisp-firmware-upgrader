@@ -34,3 +34,9 @@ class RecoverableFailure(FirmwareUpgraderException):
     """
     Raised when the upgrade can be retried
     """
+
+
+class ConnectionFailed(RecoverableFailure):
+    """
+    Raised when OpenWISP cannot connect to the device to start the upgrade
+    """

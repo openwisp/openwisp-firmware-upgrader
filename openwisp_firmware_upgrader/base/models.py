@@ -30,6 +30,7 @@ from ..constants import (
     DEACTIVATED_DEVICE_UPGRADE_OPERATION_ERROR,
 )
 from ..exceptions import (
+    ConnectionFailed,
     FirmwareUpgradeOptionsException,
     ReconnectionFailed,
     RecoverableFailure,
@@ -649,6 +650,7 @@ class AbstractBatchUpgradeOperation(
         ("idle", _("idle")),
         ("scheduled", _("scheduled")),
         ("in-progress", _("in progress")),
+        ("waiting", _("waiting for devices")),
         ("success", _("completed successfully")),
         ("failed", _("completed with some failures")),
         ("cancelled", _("completed with some cancellations")),
@@ -933,7 +935,7 @@ class AbstractBatchUpgradeOperation(
         Batch = load_model("BatchUpgradeOperation")
         active = (
             Batch.objects.filter(
-                status__in=("idle", "scheduled", "in-progress"),
+                status__in=("idle", "scheduled", "in-progress", "waiting"),
                 build__category_id=self.build.category_id,
             )
             .exclude(pk=self.pk)
@@ -1041,7 +1043,7 @@ class AbstractBatchUpgradeOperation(
         )
         qs = (
             cls.objects.filter(
-                status="in-progress",
+                status__in=("in-progress", "waiting"),
                 is_persistent=True,
                 upgradeoperation__status="pending",
             )
@@ -1055,7 +1057,9 @@ class AbstractBatchUpgradeOperation(
             with transaction.atomic():
                 claimed = (
                     cls.objects.filter(
-                        pk=batch.pk, status="in-progress", is_persistent=True
+                        pk=batch.pk,
+                        status__in=("in-progress", "waiting"),
+                        is_persistent=True,
                     )
                     .filter(due_condition, upgradeoperation__status="pending")
                     .update(last_reminder_at=timezone.now())
@@ -1290,17 +1294,21 @@ class AbstractBatchUpgradeOperation(
         Returns tuple of (status, stats_dict) for WebSocket publishing.
 
         Status determination rules:
-        - 'in-progress': If any operation is still in progress or pending
+        - 'in-progress': If any operation is still in progress
+        - 'waiting': If no operation is in progress, but some are pending
+        - 'failed': If completed and any operation failed, was aborted or the
+          device was unavailable
         - 'cancelled': If completed and any operation was cancelled
-        - 'failed': If completed and any operation failed or aborted
         - 'success': If all operations completed successfully
         - Otherwise: Maintain current status
         """
         stats = self.get_status_stats()
         # Determine overall batch status based on individual operation statuses
-        if stats["in_progress"] > 0 or stats["pending"] > 0:
+        if stats["in_progress"] > 0:
             new_status = "in-progress"
-        elif stats["failed"] > 0 or stats["aborted"] > 0:
+        elif stats["pending"] > 0:
+            new_status = "waiting"
+        elif stats["failed"] > 0 or stats["aborted"] > 0 or stats["unavailable"] > 0:
             new_status = "failed"
         elif stats["cancelled"] > 0:
             new_status = "cancelled"
@@ -1323,6 +1331,16 @@ class AbstractBatchUpgradeOperation(
                 else:
                     self.refresh_from_db(fields=["status"])
         return self.status, stats
+
+    def resume(self):
+        """Marks a waiting mass upgrade as in progress when a device is retried."""
+        with transaction.atomic():
+            claimed = self._meta.model.objects.filter(
+                pk=self.pk, status="waiting"
+            ).update(status="in-progress")
+            if claimed:
+                self.status = "in-progress"
+                self.save(update_fields=["status"])
 
     def get_status_stats(self):
         return self.upgradeoperation_set.aggregate(
@@ -1368,6 +1386,12 @@ class AbstractBatchUpgradeOperation(
             aborted=models.Count(
                 models.Case(
                     models.When(status="aborted", then=1),
+                    output_field=models.IntegerField(),
+                )
+            ),
+            unavailable=models.Count(
+                models.Case(
+                    models.When(status="unavailable", then=1),
                     output_field=models.IntegerField(),
                 )
             ),
@@ -1426,11 +1450,11 @@ class AbstractBatchUpgradeOperation(
             # update() does not emit the save signals used by the live display.
             self.save(update_fields=["status", "modified"])
             return
-        if self.status == "in-progress":
+        if self.status in ("in-progress", "waiting"):
             UpgradeOperation = load_model("UpgradeOperation")
             with transaction.atomic():
                 locked = self._meta.model.objects.select_for_update().get(pk=self.pk)
-                if locked.status != "in-progress":
+                if locked.status not in ("in-progress", "waiting"):
                     self.refresh_from_db(fields=["status"])
                     return
                 if not locked.upgradeoperation_set.exists():
@@ -1696,9 +1720,10 @@ class AbstractUpgradeOperation(
         ("in-progress", _("in progress")),
         ("success", _("success")),
         ("failed", _("failed")),  # failed at late stage or can't reconnect
+        ("unavailable", _("unavailable")),  # could not connect to the device
         ("cancelled", _("cancelled")),  # cancelled by the user
         ("aborted", _("aborted")),  # aborted due to prerequisites not met
-        ("pending", _("pending")),  # offline device; waiting for periodic retry
+        ("pending", _("waiting for retry")),  # offline device; waiting for retry
     )
     device = models.ForeignKey(
         swapper.get_model_name("config", "Device"), on_delete=models.CASCADE
@@ -1905,7 +1930,9 @@ class AbstractUpgradeOperation(
         if not updated:
             return
         try:
-            operation = cls.objects.select_related("device").get(pk=operation_id)
+            operation = cls.objects.select_related("device", "batch").get(
+                pk=operation_id
+            )
         except ObjectDoesNotExist:
             logger.warning(
                 f"The UpgradeOperation object with id {operation_id} has been deleted"
@@ -1925,6 +1952,8 @@ class AbstractUpgradeOperation(
                 return
             if not cls.objects.filter(pk=operation_id, status="in-progress").exists():
                 return
+            if operation.batch:
+                operation.batch.resume()
             operation.log_line(
                 _("Persistent retry #%(count)s starting.\n")
                 % {"count": operation.retry_count},
@@ -1938,6 +1967,8 @@ class AbstractUpgradeOperation(
             cls.objects.filter(pk=operation_id, status="in-progress").update(
                 status="pending", next_retry_at=timezone.now(), claimed_at=None
             )
+            if operation.batch:
+                operation.batch.calculate_and_update_status()
             raise
 
     @classmethod
@@ -1950,16 +1981,24 @@ class AbstractUpgradeOperation(
         jitter = options["dispatch_jitter"]
         now = timezone.now()
         stale_claim = now - timedelta(seconds=options["claim_timeout"])
-        cls.objects.filter(
+        stale = cls.objects.filter(
             status="in-progress",
             is_persistent=True,
             claimed_at__lte=stale_claim,
             progress__lt=UpgradeProgress.CANCELLATION_THRESHOLD,
-        ).update(
+        )
+        batch_ids = list(
+            stale.exclude(batch=None).values_list("batch_id", flat=True).distinct()
+        )
+        stale.update(
             status="pending",
             next_retry_at=now + timedelta(seconds=options["base_delay"]),
             claimed_at=None,
         )
+        if batch_ids:
+            load_model("BatchUpgradeOperation").objects.filter(
+                pk__in=batch_ids, status="in-progress"
+            ).exclude(upgradeoperation__status="in-progress").update(status="waiting")
         due_ops = (
             cls.objects.filter(status="pending", next_retry_at__lte=now)
             .values_list("pk", "retry_count")
@@ -2031,6 +2070,14 @@ class AbstractUpgradeOperation(
             self.log_line(
                 _("Scheduled persistent retry #%(count)s at %(time)s.\n")
                 % {"count": self.retry_count, "time": retry_time},
+                save=False,
+            )
+            return
+        if isinstance(error, ConnectionFailed):
+            self.status = "unavailable"
+            self.log_line(
+                _("Max retries exceeded. Could not connect to the device: %(cause)s.")
+                % {"cause": cause},
                 save=False,
             )
             return
@@ -2134,7 +2181,7 @@ class AbstractUpgradeOperation(
                 )
             self._recoverable_failure_handler(
                 recoverable,
-                RecoverableFailure(
+                ConnectionFailed(
                     (
                         "Failed to establish connection with the device,"
                         " tried all DeviceConnections"

@@ -83,8 +83,8 @@ List Mass Upgrade Operations
 The list of batch upgrade operations provides the following filters:
 
 - ``build`` (Firmware build ID)
-- ``status`` (One of: idle, scheduled, in-progress, success, failed,
-  cancelled)
+- ``status`` (One of: idle, scheduled, in-progress, waiting, success,
+  failed, cancelled)
 - ``is_persistent`` (true or false)
 - ``scheduled_at`` (launch time of a scheduled batch); also accepts the
   ``scheduled_at__gte`` and ``scheduled_at__lte`` range lookups
@@ -147,10 +147,10 @@ Use this endpoint to stop a planned upgrade or prevent remaining devices
 from being upgraded in a running batch:
 
 - A ``scheduled`` batch is marked ``cancelled`` and will not run.
-- An ``in-progress`` batch cancels device operations that have not yet
-  started flashing, including offline devices waiting for retry. Devices
-  already flashing are left running, because interrupting them could make
-  the device unusable.
+- An ``in-progress`` or ``waiting`` batch cancels device operations that
+  have not yet started flashing, including offline devices waiting for
+  retry. Devices already flashing are left running, because interrupting
+  them could make the device unusable.
 
 .. note::
 
@@ -403,8 +403,8 @@ The list of upgrade operations provides the following filters:
 - ``device__organization_slug`` (Organization slug of the device)
 - ``device`` (Device ID)
 - ``image`` (Firmware image ID)
-- ``status`` (One of: in-progress, pending, success, failed, aborted,
-  cancelled)
+- ``status`` (One of: in-progress, pending, success, failed, unavailable,
+  aborted, cancelled)
 
 Here's a few examples:
 
@@ -445,7 +445,8 @@ List Device Upgrade Operations
 **Available filters**
 
 The list of device upgrade operations can be filtered by ``status`` (one
-of: in-progress, pending, success, failed, aborted, cancelled).
+of: in-progress, pending, success, failed, unavailable, aborted,
+cancelled).
 
 .. code-block:: text
 

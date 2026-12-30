@@ -37,7 +37,8 @@
   background-color: var(--ow-color-danger);
 }
 
-.upgrade-progress-fill.aborted {
+.upgrade-progress-fill.aborted,
+.upgrade-progress-fill.unavailable {
   background-color: var(--ow-color-fg-darker);
 }
 
@@ -49,7 +50,8 @@
   background-color: var(--ow-color-success);
 }
 
-.upgrade-progress-fill.pending {
+.upgrade-progress-fill.pending,
+.upgrade-progress-fill.waiting {
   background-color: var(--ow-color-warning);
 }
 

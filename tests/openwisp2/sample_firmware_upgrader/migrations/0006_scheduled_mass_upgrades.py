@@ -43,6 +43,7 @@ class Migration(migrations.Migration):
                     ("idle", "idle"),
                     ("scheduled", "scheduled"),
                     ("in-progress", "in progress"),
+                    ("waiting", "waiting for devices"),
                     ("success", "completed successfully"),
                     ("failed", "completed with some failures"),
                     ("cancelled", "completed with some cancellations"),

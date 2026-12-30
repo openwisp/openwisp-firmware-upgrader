@@ -54,8 +54,8 @@ Schedule** and **Cancel** buttons. Rescheduling can change the launch
 time, the group and location filters, the *persistent* flag and the
 firmwareless option; the build and its upgrade options are fixed once the
 batch is created. After the batch starts, its schedule and other editable
-fields can no longer be changed, but an ``in-progress`` batch can still be
-cancelled.
+fields can no longer be changed, but an ``in-progress`` or ``waiting``
+batch can still be cancelled.
 
 .. image:: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/scheduled-mass-upgrade-detail.png
     :target: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/scheduled-mass-upgrade-detail.png
@@ -86,11 +86,11 @@ Conflict prevention
 -------------------
 
 You cannot create a mass upgrade over devices that another active upgrade
-already covers. If a ``scheduled`` or ``in-progress`` batch already exists
-for the same firmware category with overlapping (or unset) group and
-location filters, or if any target device already has an ``in-progress``
-or ``pending`` operation, the new batch is rejected at creation time and
-the conflicting one is named in the error.
+already covers. If a ``scheduled``, ``in-progress`` or ``waiting`` batch
+already exists for the same firmware category with overlapping (or unset)
+group and location filters, or if any target device already has an
+``in-progress`` or ``pending`` operation, the new batch is rejected at
+creation time and the conflicting one is named in the error.
 
 .. image:: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/scheduled-upgrade-conflict.png
     :target: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/scheduled-upgrade-conflict.png
