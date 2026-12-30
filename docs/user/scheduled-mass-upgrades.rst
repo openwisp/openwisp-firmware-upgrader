@@ -85,8 +85,8 @@ be surprised by a batch firing hours away from when you meant.
 
 .. note::
 
-    The REST API accepts and returns timezone-aware ISO 8601 values and
-    leaves the display to the client.
+    The :doc:`REST API <rest-api>` works with timezone-aware ISO 8601
+    values and leaves the display to the client.
 
 Conflict prevention
 -------------------
