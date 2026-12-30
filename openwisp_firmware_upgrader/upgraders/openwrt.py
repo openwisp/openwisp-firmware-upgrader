@@ -555,5 +555,5 @@ class OpenWrt(object):
             return
         # if all previous attempts failed
         raise ReconnectionFailed(
-            "Giving up, device not reachable anymore after upgrade"
+            "Upgrade failed: device was not reachable after upgrade"
         )

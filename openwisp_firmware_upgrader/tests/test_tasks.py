@@ -1,7 +1,8 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as datetime_timezone
 from unittest import mock
 
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.test import TransactionTestCase
 from django.utils import timezone
 
@@ -34,7 +35,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             tasks.upgrade_firmware.run(operation.pk)
         operation.refresh_from_db()
         self.assertEqual(operation.status, "failed")
-        self.assertEqual(operation.log, "Operation timed out.")
+        self.assertIn("Operation timed out.", operation.log)
         self.assertEqual(operation.modified, timed_out_at)
         mocked_warning.assert_called_once_with(
             "SoftTimeLimitExceeded raised in upgrade_firmware task"
@@ -510,3 +511,48 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             tasks.check_pending_upgrades.run()
         op.refresh_from_db()
         self.assertEqual(op.status, "success")
+
+    def test_upgrade_attempt_timestamps(self):
+        device_fw = self._create_device_firmware()
+        now = datetime(2026, 12, 30, 14, 25, tzinfo=datetime_timezone.utc)
+        for outcome in ("success", "retry", "timeout", "cancelled", "pending", "error"):
+            with self.subTest(outcome=outcome):
+                op = UpgradeOperation.objects.create(
+                    device=device_fw.device,
+                    image=device_fw.image,
+                    status="in-progress",
+                )
+
+                def upgrade(operation, **kwargs):
+                    timezone.now.return_value = now + timedelta(minutes=7)
+                    if outcome == "retry":
+                        raise RecoverableFailure("offline")
+                    if outcome == "timeout":
+                        raise SoftTimeLimitExceeded()
+                    if outcome == "error":
+                        raise RuntimeError("unexpected error")
+                    operation.status = outcome
+                    operation.save(update_fields=["status"])
+
+                with time_travel(now), timezone.override(
+                    "Asia/Tokyo"
+                ), mock.patch.object(
+                    UpgradeOperation, "upgrade", autospec=True, side_effect=upgrade
+                ), mock.patch.object(
+                    tasks.upgrade_firmware, "retry", side_effect=Retry()
+                ), mock.patch(
+                    "openwisp_firmware_upgrader.tasks.logger.warning"
+                ):
+                    if outcome == "retry":
+                        with self.assertRaises(Retry):
+                            tasks.upgrade_firmware.run(op.pk)
+                    elif outcome == "error":
+                        with self.assertRaisesMessage(RuntimeError, "unexpected error"):
+                            tasks.upgrade_firmware.run(op.pk)
+                    else:
+                        tasks.upgrade_firmware.run(op.pk)
+                op.refresh_from_db()
+                end = "succeeded" if outcome == "success" else "ended"
+                self.assertIn("Attempt started at 2026-12-30 14:25:00 UTC.", op.log)
+                self.assertIn(f"Attempt {end} at 2026-12-30 14:32:00 UTC.", op.log)
+                op.delete()

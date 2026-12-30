@@ -34,10 +34,14 @@ def upgrade_firmware(self, operation_id):
             f"The UpgradeOperation object with id {operation_id} has been deleted"
         )
         return
+    started = False
     try:
         recoverable = self.request.retries < self.max_retries
         # re-read so a cancellation issued after dispatch is seen by upgrade()
         operation.refresh_from_db()
+        started = operation.log_attempt(start=True)
+        if not started:
+            return
         operation.upgrade(recoverable=recoverable)
     except ObjectDoesNotExist:
         logger.warning(
@@ -57,6 +61,12 @@ def upgrade_firmware(self, operation_id):
                 _("Operation timed out."), update_fields=["status", "log", "modified"]
             )
         logger.warning("SoftTimeLimitExceeded raised in upgrade_firmware task")
+    finally:
+        if started:
+            try:
+                operation.log_attempt()
+            except ObjectDoesNotExist:
+                pass
 
 
 @shared_task(bind=True, soft_time_limit=app_settings.TASK_TIMEOUT)

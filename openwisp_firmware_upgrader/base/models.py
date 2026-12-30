@@ -1,6 +1,7 @@
 import logging
 import random
 from datetime import timedelta
+from datetime import timezone as datetime_timezone
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -1797,6 +1798,28 @@ class AbstractUpgradeOperation(
             else:
                 self.save(update_fields=update_fields)
             self._emit_log_updated(line)
+
+    def log_attempt(self, start=False):
+        with transaction.atomic():
+            operation = self._meta.model.objects.select_for_update().get(pk=self.pk)
+            if start and operation.status != "in-progress":
+                return False
+            timestamp = timezone.now().astimezone(datetime_timezone.utc)
+            timestamp = timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")
+            if start:
+                line = _("Attempt started at %(time)s.") % {"time": timestamp}
+            elif operation.status == "success":
+                line = _("Attempt succeeded at %(time)s.") % {"time": timestamp}
+            else:
+                line = _("Attempt ended at %(time)s.") % {"time": timestamp}
+            operation.log_line(line, save=False)
+            # Updating the log alone avoids rerunning terminal-status side effects.
+            self._meta.model.objects.filter(pk=self.pk).update(
+                log=operation.log, modified=timezone.now()
+            )
+            self.log = operation.log
+        operation._emit_log_updated(line)
+        return True
 
     def _emit_log_updated(self, line):
         firmware_upgrader_log_updated.send(

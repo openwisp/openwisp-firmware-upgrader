@@ -80,6 +80,10 @@ An operation's detail page adds ``next_retry_at`` (when the next attempt
 is scheduled) and a log that records each attempt, ending with the
 backoff-scheduled ``persistent retry`` line for the next run.
 
+The log records the start and end of each task attempt in UTC. These
+timestamps help diagnose slow uploads and timeouts. A terminated worker
+may leave an attempt without an end timestamp.
+
 .. image:: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/persistent-upgrades/pending-operation.png
     :target: https://raw.githubusercontent.com/openwisp/openwisp-firmware-upgrader/docs/docs/images/1.4/persistent-upgrades/pending-operation.png
 

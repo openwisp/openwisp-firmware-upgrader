@@ -384,13 +384,13 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
             "Upgrade operation in progress",
             "Trying to reconnect to device at 127.0.0.1 (attempt n.1)",
             "Device not reachable yet",
-            "Giving up, device not reachable",
+            "Upgrade failed: device was not reachable after upgrade",
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)
         self.assertTrue(device_fw.installed)
         self.assertFalse(device_conn.is_working)
-        self.assertIn("Giving up", device_conn.failure_reason)
+        self.assertIn("Upgrade failed", device_conn.failure_reason)
         self.assertTrue(device_conn.last_attempt > start_time)
 
     @patch("scp.SCPClient.putfo")
@@ -405,12 +405,10 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(upgrade_op.status, "failed")
         self.assertEqual(upgrade_op.progress, UpgradeProgress.REFLASHING)
         self.assertIn("SSH connection closed, will wait", upgrade_op.log)
-        self.assertTrue(
-            upgrade_op.log.endswith(
-                "Operation timed out before the upgrade could be verified. "
-                "The firmware may have been flashed, check the device to "
-                "confirm the outcome."
-            ),
+        self.assertIn(
+            "Operation timed out before the upgrade could be verified. "
+            "The firmware may have been flashed, check the device to "
+            "confirm the outcome.",
             upgrade_op.log,
         )
         self.assertNotIn("SoftTimeLimitExceeded", upgrade_op.log)
@@ -427,9 +425,7 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
         self.assertEqual(upgrade_op.status, "failed")
         self.assertEqual(upgrade_op.progress, UpgradeProgress.DEVICE_VERIFIED)
-        self.assertTrue(
-            upgrade_op.log.endswith("\nOperation timed out."), upgrade_op.log
-        )
+        self.assertIn("\nOperation timed out.", upgrade_op.log)
         self.assertNotIn("SoftTimeLimitExceeded", upgrade_op.log)
         self.assertFalse(device_fw.installed)
         mocked_warning.assert_called_once_with(
@@ -597,7 +593,7 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
             "Trying to reconnect to device at 127.0.0.1 (attempt n.1)",
             "Trying to reconnect to device at 127.0.0.1 (attempt n.2)",
             "Trying to reconnect to device at 192.168.99.254, 127.0.0.1 (attempt n.3)",
-            "Giving up, device not reachable",
+            "Upgrade failed: device was not reachable after upgrade",
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)
