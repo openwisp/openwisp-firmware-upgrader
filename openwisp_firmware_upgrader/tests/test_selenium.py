@@ -10,6 +10,7 @@ from django.core.management import call_command
 from django.test import tag
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.formats import localize
 from reversion.models import Version
 from selenium.common.exceptions import (
     NoSuchElementException,
@@ -954,13 +955,15 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
     def test_batch_dates_use_browser_timezone(self):
         _, _, _, build, _, _, _ = self._set_up_env()
         scheduled = (timezone.now() + timedelta(days=1)).replace(
-            second=0, microsecond=0
+            hour=17, minute=3, second=0, microsecond=0
         )
         batch = BatchUpgradeOperation.objects.create(
             build=build, status="scheduled", scheduled_at=scheduled
         )
-        browser = scheduled.astimezone(ZoneInfo("Asia/Singapore"))
-        browser_time = browser.strftime("%I:%M").lstrip("0")
+        browser_zone = ZoneInfo("Asia/Singapore")
+        browser = scheduled.astimezone(browser_zone)
+        expected_schedule = f"{localize(browser)} (Asia/Singapore)"
+        expected_created = localize(batch.created.astimezone(browser_zone))
         self.login()
         self.web_driver.execute_cdp_cmd(
             "Emulation.setTimezoneOverride", {"timezoneId": "Asia/Singapore"}
@@ -974,17 +977,11 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             scheduled_cell = self.find_element(
                 By.CSS_SELECTOR, ".field-scheduled_at_display"
             ).text
-            self.assertIn(browser_time, scheduled_cell)
-            self.assertIn("(Asia/Singapore)", scheduled_cell)
+            self.assertEqual(scheduled_cell, expected_schedule)
             created_cell = self.find_element(
                 By.CSS_SELECTOR, ".field-created_display"
             ).text
-            self.assertIn(
-                batch.created.astimezone(ZoneInfo("Asia/Singapore"))
-                .strftime("%I:%M")
-                .lstrip("0"),
-                created_cell,
-            )
+            self.assertEqual(created_cell, expected_created)
             self.open(
                 reverse(
                     f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
@@ -995,8 +992,13 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             scheduled_field = self.find_element(
                 By.CSS_SELECTOR, ".field-scheduled_at_display .readonly"
             ).text
-            self.assertIn(browser_time, scheduled_field)
-            self.assertIn("(Asia/Singapore)", scheduled_field)
+            self.assertEqual(scheduled_field, expected_schedule)
+            self.assertEqual(
+                self.find_element(
+                    By.CSS_SELECTOR, ".field-modified_display .readonly"
+                ).text,
+                localize(batch.modified.astimezone(browser_zone)),
+            )
             self.find_element(By.ID, "batch-reschedule-btn").click()
             self.assertEqual(
                 self.find_element(By.CSS_SELECTOR, ".ow-schedule-tz-note").text,
@@ -2149,6 +2151,11 @@ class TestRealTimeProgress(
         )
         operation.refresh_from_db()
         self._prepare_batch(batch)
+        browser_zone = ZoneInfo(
+            self.web_driver.execute_script(
+                "return Intl.DateTimeFormat().resolvedOptions().timeZone;"
+            )
+        )
         row_selector = f'#result_list .status-cell[data-operation-id="{operation.pk}"]'
         original_modified = (
             self.find_element(By.CSS_SELECTOR, row_selector)
@@ -2156,19 +2163,16 @@ class TestRealTimeProgress(
             .find_element(By.CSS_SELECTOR, "td.last-updated-cell")
             .text
         )
+        self.assertEqual(
+            original_modified, localize(operation.modified.astimezone(browser_zone))
+        )
         next_retry_at = timezone.now() + timedelta(hours=1)
         operation.status = "pending"
         operation.retry_count = 2
         operation.next_retry_at = next_retry_at
         operation.save()
-        expected_next_retry = self.web_driver.execute_script(
-            "return getFormattedDateTimeString(arguments[0]);",
-            next_retry_at.isoformat(),
-        )
-        expected_modified = self.web_driver.execute_script(
-            "return getFormattedDateTimeString(arguments[0]);",
-            operation.modified.isoformat(),
-        )
+        expected_next_retry = localize(next_retry_at.astimezone(browser_zone))
+        expected_modified = localize(operation.modified.astimezone(browser_zone))
 
         def retry_details_are_updated(driver):
             row = driver.find_element(By.CSS_SELECTOR, row_selector).find_element(

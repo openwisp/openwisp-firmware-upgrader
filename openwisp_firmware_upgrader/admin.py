@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 import reversion
 import swapper
@@ -18,7 +18,7 @@ from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.templatetags.static import static
 from django.urls import path, resolve, reverse
-from django.utils.formats import localize
+from django.utils.formats import date_format, get_format, localize
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 from django.utils.timezone import get_current_timezone_name, localtime
@@ -732,6 +732,9 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     change_form_template = (
         "admin/firmware_upgrader/batch_upgrade_operation_change_form.html"
     )
+    change_list_template = (
+        "admin/firmware_upgrader/batch_upgrade_operation_change_list.html"
+    )
     device_upgrades_per_page = 20
 
     class Media:
@@ -746,6 +749,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     def changelist_view(self, request, extra_context=None):
         extra_context = extra_context or {}
         extra_context["title"] = _("Mass upgrade operations")
+        extra_context["batch_datetime_format"] = self._get_datetime_format()
         return super().changelist_view(request, extra_context)
 
     def _build_filter_specs(self, request, obj, current_status, current_org):
@@ -936,6 +940,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     def change_view(self, request, object_id, form_url="", extra_context=None):
         extra_context = extra_context or {}
         extra_context["django_locale"] = get_language()
+        extra_context["batch_datetime_format"] = self._get_datetime_format()
         obj = self.get_object(request, object_id)
         if obj:
             upgrades_qs = self.get_upgrade_operations(request, obj)
@@ -1044,6 +1049,31 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         if value:
             return f"{value}%"
         return _("N/A")
+
+    @staticmethod
+    def _get_datetime_format():
+        # Controller's batch commands use Django's DATETIME_FORMAT. Pass its
+        # pattern and translated names to the browser so mass upgrades can
+        # match it while still showing the operator's local clock time.
+        return {
+            "pattern": get_format("DATETIME_FORMAT"),
+            "months": {
+                token: [
+                    date_format(date(2000, month, 1), token) for month in range(1, 13)
+                ]
+                for token in "bEFMN"
+            },
+            "weekdays": {
+                token: [date_format(date(2000, 1, day), token) for day in range(2, 9)]
+                for token in "Dl"
+            },
+            "am": _("a.m."),
+            "pm": _("p.m."),
+            "AM": _("AM"),
+            "PM": _("PM"),
+            "midnight": _("midnight"),
+            "noon": _("noon"),
+        }
 
     completed.short_description = _("completed")
     success_rate.short_description = _("success rate")

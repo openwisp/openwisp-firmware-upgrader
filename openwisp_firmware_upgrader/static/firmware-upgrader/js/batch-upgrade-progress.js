@@ -332,14 +332,12 @@ function updateBatchOperationProgress(data, allowAdd = true) {
       if ("next_retry_at" in data) {
         let nextRetry =
           data.status === "pending" && data.next_retry_at
-            ? getFormattedDateTimeString(data.next_retry_at)
+            ? formatBatchDateTime(data.next_retry_at)
             : "";
         row.find("td.next-retry-cell").text(nextRetry);
       }
       if ("modified" in data && data.modified) {
-        row
-          .find("td.last-updated-cell")
-          .text(getFormattedDateTimeString(data.modified));
+        row.find("td.last-updated-cell").text(formatBatchDateTime(data.modified));
       }
     }
   });
@@ -363,7 +361,7 @@ function addNewOperationRow(data) {
   );
   let imageDisplay = data.image_name || gettext("None");
   let modifiedTime = data.modified
-    ? getFormattedDateTimeString(data.modified)
+    ? formatBatchDateTime(data.modified)
     : gettext("Just now");
   // Build row using DOM attributes to prevent XSS vulnerability due to string interpolation
   let $row = $("<tr>").addClass(rowClass);
@@ -393,7 +391,7 @@ function addNewOperationRow(data) {
   if (extraColumns >= 2) {
     let nextRetry =
       data.status === "pending" && data.next_retry_at
-        ? getFormattedDateTimeString(data.next_retry_at)
+        ? formatBatchDateTime(data.next_retry_at)
         : "";
     $row.append($("<td>").addClass("next-retry-cell").text(nextRetry));
   }
