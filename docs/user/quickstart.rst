@@ -182,7 +182,7 @@ you can monitor the progress of the upgrade operations in real time.
 
 .. note::
 
-    Mass upgrades require permission to add batch upgrade operations, in
-    addition to access to the selected build. If the mass-upgrade action
-    is missing, ask your administrator to grant this permission to your
-    role.
+    Upgrades require permission to add upgrade operations. Mass upgrades
+    also require permission to add batch upgrade operations and access to
+    the selected build. If you cannot start an upgrade, ask your
+    administrator for access.

@@ -42,6 +42,7 @@ from ..hardware import (
     FIRMWARE_IMAGE_TYPE_CHOICES,
     REVERSE_FIRMWARE_IMAGE_MAP,
 )
+from ..permissions import upgrade_permissions
 from ..signals import firmware_upgrader_log_updated
 from ..swapper import get_model_name, load_model
 from ..tasks import (
@@ -464,9 +465,8 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
         # `DeviceFirmwareForm` sets the flag when it sees credentials in the
         # submitted data.
         skip_connection_check = getattr(self, "_skip_connection_check", False)
-        will_start_upgrade = self.image_has_changed or not self.installed
         if (
-            will_start_upgrade
+            self.needs_upgrade()
             and not skip_connection_check
             and self.device.deviceconnection_set.count() < 1
         ):
@@ -482,7 +482,21 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
 
     @property
     def image_has_changed(self):
-        return self._state.adding or self.image_id != self._old_image.id
+        return self._image_has_changed(self.image_id)
+
+    def _image_has_changed(self, image_id):
+        return self._state.adding or image_id != self._old_image.id
+
+    def needs_upgrade(self, image_id=None):
+        """Predict whether saving firmware with the given image starts an upgrade.
+
+        An uninstalled image is retried even when its ID stays the same.
+        """
+        if not self.installed:
+            return True
+        if image_id is None or image_id == self.image_id:
+            return self.image_has_changed
+        return self._image_has_changed(image_id)
 
     def save(
         self,
@@ -493,9 +507,13 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
         *args,
         **kwargs,
     ):
-        # if firwmare image has changed launch upgrade
-        # upgrade won't be launched the first time
-        if upgrade and (self.image_has_changed or not self.installed):
+        """Save the firmware assignment and start an upgrade if needed.
+
+        The first save can start an upgrade. To record firmware already
+        installed on a device, ``create_for_device()`` saves with
+        ``upgrade=False``.
+        """
+        if upgrade and self.needs_upgrade():
             self.installed = False
             super().save(*args, **kwargs)
             self.create_upgrade_operation(
@@ -1603,9 +1621,9 @@ class AbstractBatchUpgradeOperation(
         # Active superusers can launch upgrades across all organizations.
         if user.is_superuser:
             return True
-        # Organization membership alone does not grant permission to start
-        # mass upgrades; the user must also have the model permission.
-        if not user.has_perm(f"{self._meta.app_label}.add_{self._meta.model_name}"):
+        # Managing the organization does not grant permission to start a mass
+        # upgrade. The user must be able to add both batch and single operations.
+        if not user.has_perms(upgrade_permissions(batch=True)):
             return False
         # Organization-owned builds require continued access to their organization.
         managed_org_ids = [str(org_id) for org_id in user.organizations_managed]
