@@ -121,23 +121,6 @@ django.jQuery(function ($) {
     });
   }
 
-  function initializeScheduledTimeDisplay() {
-    const scheduledAt = $(".ow-scheduled-at");
-    // Without a browser timezone, keep the server-rendered value and its label.
-    if (!scheduledAt.length || !browserTimezone) {
-      return;
-    }
-    const scheduledDate = new Date(scheduledAt.data("scheduled-utc"));
-    if (isNaN(scheduledDate.getTime())) {
-      return;
-    }
-    const text = scheduledDate.toLocaleString(window.djangoLocale || undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-    scheduledAt.text(text + " (" + browserTimezone + ")");
-  }
-
   /** Initialize editable values once; Discard restores this saved-page snapshot. */
   function initializeReschedulePanel() {
     const panel = $("#batch-reschedule-form");
@@ -204,6 +187,5 @@ django.jQuery(function ($) {
   }
 
   initializeCancelDialog();
-  initializeScheduledTimeDisplay();
   initializeReschedulePanel();
 });

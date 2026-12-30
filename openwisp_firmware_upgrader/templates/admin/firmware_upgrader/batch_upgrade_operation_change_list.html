@@ -1,0 +1,10 @@
+{% extends "admin/change_list.html" %}
+
+{% block extrahead %}
+  {% comment %}
+  Pass Django's date format and translated labels to schedule-utils.js as JSON.
+  The browser applies them to local timestamps so the list and detail pages match.
+  {% endcomment %}
+  {{ batch_datetime_format|json_script:"ow-batch-datetime-format" }}
+  {{ block.super }}
+{% endblock %}
