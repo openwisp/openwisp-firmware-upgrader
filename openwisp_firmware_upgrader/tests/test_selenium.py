@@ -595,16 +595,16 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
         # Verify modal is visible and not hidden
         modal = self.find_element(By.ID, "ow-cancel-confirmation-modal")
         self.assertTrue(modal.is_displayed())
-        title_element = self.wait_until(
-            EC.presence_of_element_located(
-                (
-                    By.CSS_SELECTOR,
-                    "#ow-cancel-confirmation-modal .ow-cancel-confirmation-title",
-                )
-            )
+        # The overlay can appear before the dialog animation shows the title.
+        title = (
+            By.CSS_SELECTOR,
+            "#ow-cancel-confirmation-modal .ow-cancel-confirmation-title",
         )
-        self.assertEqual(title_element.text.strip(), "STOP UPGRADE OPERATION")
-        self.assertTrue(title_element.is_displayed())
+        expected_title = "STOP UPGRADE OPERATION"
+        WebDriverWait(self.web_driver, 2).until(
+            lambda driver: driver.find_element(*title).text.strip() == expected_title,
+            message=f"Expected the cancel modal title to read {expected_title!r}.",
+        )
         # Test closing modal with No button
         no_button = self.wait_until(
             EC.element_to_be_clickable(
