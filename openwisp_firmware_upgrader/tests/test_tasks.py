@@ -34,7 +34,10 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             tasks.upgrade_firmware.run(operation.pk)
         operation.refresh_from_db()
         self.assertEqual(operation.status, "failed")
-        self.assertEqual(operation.log, "Operation timed out.")
+        self.assertEqual(
+            operation.log,
+            f"Operation timed out.\nAttempt ended at {timed_out_at:%Y-%m-%d %H:%M:%S} UTC.",
+        )
         self.assertEqual(operation.modified, timed_out_at)
         mocked_warning.assert_called_once_with(
             "SoftTimeLimitExceeded raised in upgrade_firmware task"
@@ -76,6 +79,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         mocked_upgrade.assert_not_called()
         op.refresh_from_db()
         self.assertEqual(op.status, "cancelled")
+        self.assertEqual(op.log, "")
 
     @mock.patch(_mock_upgrade, return_value=True)
     def test_cancellation_before_upgrade_dispatch(self, mocked_upgrade):

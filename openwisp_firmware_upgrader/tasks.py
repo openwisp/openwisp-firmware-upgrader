@@ -53,7 +53,7 @@ def upgrade_firmware(self, operation_id):
             # The conditional UPDATE changes the row, not this Python instance.
             # Therefore, we explicitly set the operation.status again.
             operation.status = "failed"
-            operation.log_line(
+            operation.log_attempt_end(
                 _("Operation timed out."), update_fields=["status", "log", "modified"]
             )
         logger.warning("SoftTimeLimitExceeded raised in upgrade_firmware task")
