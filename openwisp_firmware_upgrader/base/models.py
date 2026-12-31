@@ -1820,7 +1820,9 @@ class AbstractUpgradeOperation(
             )
             self.log = operation.log
             transaction.on_commit(
-                partial(operation._emit_log_updated, line, log_only=True)
+                lambda: operation._emit_log_updated(line, log_only=True),
+                # robust=True logs unexpected exceptions without stopping.
+                robust=True,
             )
         return True
 

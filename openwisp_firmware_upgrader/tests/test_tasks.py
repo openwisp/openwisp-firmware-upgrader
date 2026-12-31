@@ -6,6 +6,7 @@ from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.db import DatabaseError, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from openwisp_utils.tests import capture_any_output
 
@@ -622,3 +623,22 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                     batch_progress.assert_not_called()
                     batch_status.assert_not_called()
                 op.delete()
+
+    def test_notification_exception_preserves_retry(self):
+        op = self._create_upgrade_operation(status="in-progress")
+        with mock.patch.object(
+            UpgradeOperation,
+            "_emit_log_updated",
+            side_effect=RedisConnectionError("redis unavailable"),
+        ) as notify, mock.patch.object(
+            UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
+        ), mock.patch.object(
+            tasks.upgrade_firmware, "retry", side_effect=Retry()
+        ) as retry, mock.patch(
+            "django.db.backends.base.base.logger.error"
+        ) as logged:
+            with self.assertRaises(Retry):
+                tasks.upgrade_firmware.run(op.pk)
+        self.assertEqual(notify.call_count, 2)
+        self.assertEqual(logged.call_count, 2)
+        retry.assert_called_once()
