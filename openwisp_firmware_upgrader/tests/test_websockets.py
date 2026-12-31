@@ -801,3 +801,32 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
         consumer.channel_layer.group_discard = AsyncMock()
         await consumer.disconnect(1000)
         consumer.channel_layer.group_discard.assert_not_awaited()
+
+    @patch("openwisp_firmware_upgrader.websockets.get_channel_layer")
+    @patch("openwisp_notifications.signals.notify.send")
+    def test_failed_progress_send_keeps_upgrade_result(self, notify, get_layer):
+        group_send = AsyncMock()
+        get_layer.return_value.group_send = group_send
+        device_firmware = self._create_device_firmware(installed=False)
+        batch = self._create_batch_upgrade_operation(
+            build=device_firmware.image.build, status="in-progress"
+        )
+        operation = self._create_upgrade_operation(
+            device_fw=device_firmware, batch=batch
+        )
+        group_send.side_effect = ValueError("Unexpected channel layer error")
+
+        operation.status = "success"
+        with self.assertLogs(
+            "openwisp_firmware_upgrader.websockets", level="ERROR"
+        ) as logs:
+            self.assertTrue(operation._commit_result(installed=True))
+
+        self.assertIn("Unexpected channel layer error", logs.output[0])
+        operation.refresh_from_db()
+        batch.refresh_from_db()
+        device_firmware.refresh_from_db()
+        self.assertEqual(operation.status, "success")
+        self.assertEqual(batch.status, "success")
+        self.assertTrue(device_firmware.installed)
+        notify.assert_called_once()
