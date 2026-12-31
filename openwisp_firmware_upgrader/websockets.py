@@ -370,16 +370,28 @@ class DeviceUpgradeProgressConsumer(AuthenticatedWebSocketConsumer):
         await self.send_json(event["data"])
 
 
-class UpgradeProgressPublisher:
+class BaseProgressPublisher:
+    def __init__(self):
+        self.channel_layer = get_channel_layer()
+
+    async def _send_to_group(self, group, message):
+        """Never let a failed live update roll back an upgrade save."""
+        try:
+            await self.channel_layer.group_send(group, message)
+        except Exception:
+            logger.exception("Failed to publish WebSocket update to group %s", group)
+
+
+class UpgradeProgressPublisher(BaseProgressPublisher):
     """
     Publisher for device-specific upgrade progress that publishes to
     both individual operation channels and device channels
     """
 
     def __init__(self, device_id, operation_id=None):
+        super().__init__()
         self.device_id = device_id
         self.operation_id = operation_id
-        self.channel_layer = get_channel_layer()
         self.device_group_name = f"firmware_upgrader.device-{device_id}"
         if operation_id:
             self.operation_group_name = f"upgrade_{operation_id}"
@@ -393,12 +405,13 @@ class UpgradeProgressPublisher:
 
         async def _send_messages():
             # Send to device-specific channel
-            await self.channel_layer.group_send(
-                self.device_group_name, {"type": "send_update", "data": message}
+            await self._send_to_group(
+                self.device_group_name,
+                {"type": "send_update", "data": message},
             )
             # Also send to operation-specific channel if available
             if hasattr(self, "operation_group_name"):
-                await self.channel_layer.group_send(
+                await self._send_to_group(
                     self.operation_group_name,
                     {
                         "type": "upgrade_progress",
@@ -464,19 +477,19 @@ class UpgradeProgressPublisher:
             )
 
 
-class BatchUpgradeProgressPublisher:
+class BatchUpgradeProgressPublisher(BaseProgressPublisher):
     """
     Helper to publish WebSocket messages for a batch upgrade operation.
     """
 
     def __init__(self, batch_id):
+        super().__init__()
         self.batch_id = batch_id
-        self.channel_layer = get_channel_layer()
         self.group_name = f"batch_upgrade_{batch_id}"
 
     def publish_progress(self, data):
         async def _send_message():
-            await self.channel_layer.group_send(
+            await self._send_to_group(
                 self.group_name,
                 {
                     "type": "batch_upgrade_progress",
