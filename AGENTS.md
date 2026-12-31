@@ -52,7 +52,7 @@ If instructions conflict, repository config and CI workflows win first, official
 - Use `./runtests <pythonpath>` for focused Django tests and `./runtests` for the full coverage suite. Keep focused labels and flags on an explicit allowlist.
 - Changes to core logic, model validation, migrations, database schema, tenant isolation, authentication, or shared behavior require all affected package and integration suites.
 - Before opening a pull request for a behavior-affecting change, verify that the full test suite has passed at least once on the current branch. After it passes, focused tests and QA are sufficient for subsequent changes, including during pull request review. Do not rerun the full suite locally for each iteration; require it in CI for the latest pull request changes. If the full suite cannot run before opening the pull request, report the blocker and wait for user direction.
-- Run the full test suite with a 20-minute timeout (`timeout=1200000`).
+- Allow enough time for the full test suite to finish. When running it in the background, do not set a timeout.
 - Prefer in-process tests so coverage tools can measure changed code.
 - Keep helpers and classes used by only one test method inside that method. Promote them to class or module scope only when genuinely reused.
 - Keep tests quiet on success. When code under test writes to stdout or stderr, use `capture_stdout`, `capture_stderr`, or `capture_any_output` from `openwisp_utils.tests` and assert the expected output. Do not leave unasserted output, logs, or warnings in test runs.

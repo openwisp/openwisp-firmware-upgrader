@@ -254,13 +254,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         device_fw = self._create_device_firmware()
         org = device_fw.image.build.category.organization
         admin = self._create_administrator(organizations=[org])
-        # TransactionTestCase flushes the grants installed by data migrations.
-        admin.user_permissions.add(
-            Permission.objects.get(
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-            )
-        )
+        self._grant_batch_launch_permissions(admin)
         future = timezone.now() + timedelta(days=1)
         batch = device_fw.image.build.batch_upgrade(
             firmwareless=False, scheduled_at=future, initiated_by=admin
@@ -464,13 +458,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         administrator = self._create_administrator(
             organizations=[managed_org, revoked_org]
         )
-        # TransactionTestCase flushes the grants installed by data migrations.
-        administrator.user_permissions.add(
-            Permission.objects.get(
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-            )
-        )
+        self._grant_batch_launch_permissions(administrator)
         batch = self._create_scheduled_batch(
             build=env["build2"], initiated_by=administrator
         )
@@ -498,13 +486,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         env["d2"].organization = revoked_org
         env["d2"].save()
         operator = self._create_operator(organizations=[managed_org, revoked_org])
-        # Isolate batch creation from Build management using a custom role.
-        operator.user_permissions.add(
-            Permission.objects.get(
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-            )
-        )
+        self._grant_batch_launch_permissions(operator)
         batch = self._create_scheduled_batch(
             build=env["build2"], initiated_by=operator, firmwareless=True
         )
@@ -592,13 +574,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
             category=category, organization=managed_org, device_firmware=False
         )
         administrator = self._create_administrator(organizations=[managed_org])
-        # TransactionTestCase flushes the grants installed by data migrations.
-        administrator.user_permissions.add(
-            Permission.objects.get(
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-            )
-        )
+        self._grant_batch_launch_permissions(administrator)
         batch = self._create_scheduled_batch(
             build=env["build2"],
             initiated_by=administrator,
@@ -651,13 +627,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         category = self._create_category(organization=None)
         env = self._create_upgrade_env(category=category, organization=managed_org)
         administrator = self._create_administrator(organizations=[managed_org])
-        # TransactionTestCase flushes the grants installed by data migrations.
-        administrator.user_permissions.add(
-            Permission.objects.get(
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-            )
-        )
+        self._grant_batch_launch_permissions(administrator)
         batch = self._create_scheduled_batch(
             build=env["build2"], initiated_by=administrator, status="in-progress"
         )
@@ -707,13 +677,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         category = self._create_category(organization=None)
         env = self._create_upgrade_env(category=category, organization=managed_org)
         administrator = self._create_administrator(organizations=[managed_org])
-        # TransactionTestCase flushes the grants installed by data migrations.
-        administrator.user_permissions.add(
-            Permission.objects.get(
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-            )
-        )
+        self._grant_batch_launch_permissions(administrator)
         batch = self._create_scheduled_batch(
             build=env["build2"], initiated_by=administrator, status="in-progress"
         )
@@ -928,3 +892,40 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
             {environment["d1"].pk, environment["d2"].pk},
         )
         self.assertEqual(publish.call_count, 2)
+
+    @mock.patch("openwisp_firmware_upgrader.tasks.batch_upgrade_operation.delay")
+    def test_worker_rechecks_single_upgrade_permission(self, dispatch):
+        device_fw = self._create_device_firmware()
+        build = device_fw.image.build
+        operator = self._create_operator(organizations=[build.category.organization])
+        # Operators cannot launch upgrades by default. Grant both permissions
+        # directly so the test can revoke one without changing the group.
+        self._grant_batch_launch_permissions(operator)
+        batch = self._create_scheduled_batch(build=build, initiated_by=operator)
+        with time_travel(batch.scheduled_at + timedelta(seconds=1)):
+            tasks.execute_scheduled_upgrades.run()
+        dispatch.assert_called_once()
+
+        operator.user_permissions.remove(
+            Permission.objects.get(
+                content_type__app_label=UpgradeOperation._meta.app_label,
+                codename=f"add_{UpgradeOperation._meta.model_name}",
+            )
+        )
+        with mock.patch(_upgrade_dispatch) as publish:
+            tasks.batch_upgrade_operation.run(batch.pk, False)
+        publish.assert_not_called()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "failed")
+        self.assertFalse(batch.upgradeoperation_set.exists())
+
+    def _grant_batch_launch_permissions(self, user):
+        # TransactionTestCase flushes the grants installed by data migrations.
+        for model in (BatchUpgradeOperation, UpgradeOperation):
+            opts = model._meta
+            user.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label=opts.app_label,
+                    codename=f"add_{opts.model_name}",
+                )
+            )

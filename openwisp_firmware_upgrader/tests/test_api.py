@@ -814,15 +814,22 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
             self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
             self.assertEqual(UpgradeOperation.objects.count(), 0)
 
-        self.operator.user_permissions.clear()
-        self.operator.user_permissions.add(
-            Permission.objects.get(
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-            )
+        batch_add = Permission.objects.get(
+            content_type__app_label=BatchUpgradeOperation._meta.app_label,
+            codename=f"add_{BatchUpgradeOperation._meta.model_name}",
         )
-        self._login(username=self.operator.username)
+        single_add = Permission.objects.get(
+            content_type__app_label=UpgradeOperation._meta.app_label,
+            codename=f"add_{UpgradeOperation._meta.model_name}",
+        )
+        for permission in (batch_add, single_add):
+            with self.subTest(permission=permission.codename):
+                self.operator.user_permissions.set([permission])
+                response = self.client.post(url)
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
 
+        self.operator.user_permissions.set([batch_add, single_add])
         with self.subTest("Batch creation does not require Build management"):
             response = self.client.post(url)
             self.assertEqual(response.status_code, status.HTTP_201_CREATED)
@@ -2222,6 +2229,90 @@ class TestDeviceFirmwareImageViews(TestAPIUpgraderMixin, TestCase):
             "Firmware upgrades are not allowed for deactivated devices.",
             str(serializer.errors),
         )
+
+    def test_launch_requires_upgrade_add_permission(self):
+        env = self._create_upgrade_env(device_firmware=False)
+        device = env["d1"]
+        image = env["image1a"]
+        url = reverse("upgrader:api_devicefirmware_detail", args=[device.pk])
+        # This test checks that an Operator cannot start an upgrade even with
+        # permission to add or change device firmware. Operators can only view
+        # firmware by default, so grant those permissions here.
+        self.operator.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label=DeviceFirmware._meta.app_label,
+                content_type__model=DeviceFirmware._meta.model_name,
+                codename__in=(
+                    f"add_{DeviceFirmware._meta.model_name}",
+                    f"change_{DeviceFirmware._meta.model_name}",
+                ),
+            )
+        )
+        self._login(username=self.operator.username)
+
+        with self.subTest("PUT-as-create needs upgrade add permission"):
+            response = self.client.put(
+                url, {"image": image.pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 403)
+            self.assertFalse(DeviceFirmware.objects.filter(device=device).exists())
+
+        firmware = self._create_device_firmware(
+            device=device, image=image, device_connection=False, installed=True
+        )
+        existing_operation = self._create_upgrade_operation(
+            device_fw=firmware, status="success"
+        )
+        with self.subTest("Saving the same installed image does not launch an upgrade"):
+            response = self.client.patch(
+                url, {"image": image.pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 200)
+
+        with self.subTest("Changing the image needs upgrade add permission"):
+            response = self.client.patch(
+                url, {"image": env["image2a"].pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 403)
+            firmware.refresh_from_db()
+            self.assertEqual(firmware.image, image)
+
+        with self.subTest("Saving the same uninstalled image would launch an upgrade"):
+            firmware.installed = False
+            firmware.save(upgrade=False)
+            response = self.client.patch(url, {}, content_type="application/json")
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(list(UpgradeOperation.objects.all()), [existing_operation])
+
+        self.operator.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label=UpgradeOperation._meta.app_label,
+                codename=f"add_{UpgradeOperation._meta.model_name}",
+            )
+        )
+        with self.subTest("Both permissions allow the upgrade"):
+            response = self.client.patch(
+                url, {"image": env["image2a"].pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(UpgradeOperation.objects.count(), 2)
+
+        with self.subTest("Both permissions still require organization access"):
+            other_device = env["d2"]
+            other_device.organization = self._create_org(
+                name="Unmanaged", slug="unmanaged"
+            )
+            other_device.save()
+            other_url = reverse(
+                "upgrader:api_devicefirmware_detail", args=[other_device.pk]
+            )
+            response = self.client.put(
+                other_url, {"image": env["image2b"].pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 404)
+            self.assertFalse(
+                DeviceFirmware.objects.filter(device=other_device).exists()
+            )
 
 
 class TestDeviceUpgradeOperationViews(TestAPIUpgraderMixin, TestCase):
