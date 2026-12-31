@@ -379,22 +379,23 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(putfo.call_count, 1)
         self.assertEqual(connect_fail_on_write_checksum.mock.call_count, 12)
         self.assertEqual(upgrade_op.status, "failed")
+        failure_reason = (
+            "The system has given up because the device did not reconnect after "
+            "the upgrade. The firmware image may have been flashed, but this "
+            "could not be verified. On-site inspection is recommended."
+        )
         lines = [
             "Checksum different, proceeding",
             "Upgrade operation in progress",
             "Trying to reconnect to device at 127.0.0.1 (attempt n.1)",
             "Device not reachable yet",
-            (
-                "The system has given up because the device did not reconnect after "
-                "the upgrade. The firmware image may have been flashed, but this "
-                "could not be verified. On-site inspection is recommended."
-            ),
+            failure_reason,
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)
         self.assertTrue(device_fw.installed)
         self.assertFalse(device_conn.is_working)
-        self.assertIn("The system has given up", device_conn.failure_reason)
+        self.assertEqual(device_conn.failure_reason, failure_reason)
         self.assertTrue(device_conn.last_attempt > start_time)
 
     @patch("scp.SCPClient.putfo")

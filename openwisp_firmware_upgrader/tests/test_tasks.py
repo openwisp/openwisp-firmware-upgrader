@@ -14,7 +14,7 @@ from .. import tasks
 from ..exceptions import RecoverableFailure
 from ..swapper import load_model
 from ..utils import UpgradeProgress
-from ..websockets import UpgradeProgressPublisher
+from ..websockets import BatchUpgradeProgressPublisher, UpgradeProgressPublisher
 from .base import TestUpgraderMixin, time_travel
 
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
@@ -592,14 +592,19 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
 
     def test_attempt_timestamp_sent_after_commit(self):
         device_fw = self._create_device_firmware()
+        batch = self._create_batch_upgrade_operation(build=device_fw.image.build)
         for commit in (True, False):
             with self.subTest(commit=commit):
                 op = self._create_upgrade_operation(
-                    device_fw=device_fw, status="in-progress"
+                    device_fw=device_fw, status="in-progress", batch=batch
                 )
                 with mock.patch.object(
                     UpgradeProgressPublisher, "publish_operation_update"
-                ) as publish:
+                ) as publish, mock.patch.object(
+                    BatchUpgradeProgressPublisher, "publish_operation_progress"
+                ) as batch_progress, mock.patch.object(
+                    BatchUpgradeProgressPublisher, "update_batch_status"
+                ) as batch_status:
                     with transaction.atomic():
                         op.log_attempt(start=True)
                         publish.assert_not_called()
@@ -614,4 +619,6 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                     else:
                         publish.assert_not_called()
                         self.assertNotIn("Attempt started at", op.log)
+                    batch_progress.assert_not_called()
+                    batch_status.assert_not_called()
                 op.delete()
