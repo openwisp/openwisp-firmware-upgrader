@@ -814,15 +814,22 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
             self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
             self.assertEqual(UpgradeOperation.objects.count(), 0)
 
-        self.operator.user_permissions.clear()
-        self.operator.user_permissions.add(
-            Permission.objects.get(
-                content_type__app_label=BatchUpgradeOperation._meta.app_label,
-                codename=f"add_{BatchUpgradeOperation._meta.model_name}",
-            )
+        batch_add = Permission.objects.get(
+            content_type__app_label=BatchUpgradeOperation._meta.app_label,
+            codename=f"add_{BatchUpgradeOperation._meta.model_name}",
         )
-        self._login(username=self.operator.username)
+        single_add = Permission.objects.get(
+            content_type__app_label=UpgradeOperation._meta.app_label,
+            codename=f"add_{UpgradeOperation._meta.model_name}",
+        )
+        for permission in (batch_add, single_add):
+            with self.subTest(permission=permission.codename):
+                self.operator.user_permissions.set([permission])
+                response = self.client.post(url)
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
 
+        self.operator.user_permissions.set([batch_add, single_add])
         with self.subTest("Batch creation does not require Build management"):
             response = self.client.post(url)
             self.assertEqual(response.status_code, status.HTTP_201_CREATED)
@@ -923,6 +930,38 @@ class TestCategoryViews(TestAPIUpgraderMixin, TestCase):
                 category_details_path, {"description": "Changed by org admin"}
             )
             self.assertEqual(response.status_code, 403)
+
+        with self.subTest("Organization is required on creation"):
+            response = self.client.post(list_view_path, {"name": "New category"})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "required")
+            self.assertEqual(Category.objects.count(), 1)
+
+        with self.subTest("Organization is required on full update"):
+            owned_category = self._create_category(name="Owned category")
+            url = reverse("upgrader:api_category_detail", args=[owned_category.pk])
+            response = self.client.put(
+                url, {"name": "Updated category"}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "required")
+            self.assertEqual(
+                Category.objects.get(pk=owned_category.pk).organization_id,
+                owned_category.organization_id,
+            )
+
+        with self.subTest("Organization cannot be cleared on partial update"):
+            self._login()
+            owned_category = self._create_category(name="Another owned category")
+            organization_id = owned_category.organization_id
+            url = reverse("upgrader:api_category_detail", args=[owned_category.pk])
+            response = self.client.patch(
+                url, {"organization": None}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["organization"][0].code, "null")
+            owned_category.refresh_from_db()
+            self.assertEqual(owned_category.organization_id, organization_id)
 
     def test_category_list(self):
         self._create_category()
@@ -1036,6 +1075,27 @@ class TestCategoryViews(TestAPIUpgraderMixin, TestCase):
         r = self.client.delete(url)
         self.assertEqual(r.status_code, 204)
         self.assertEqual(Category.objects.count(), 0)
+
+    def test_category_update_cannot_share_owned_build(self):
+        category = self._create_category()
+        build = self._create_build(category=category)
+        other_org = self._create_org(name="Other", slug="other")
+        self._create_administrator(
+            organizations=[other_org], username="other", email="other@example.com"
+        )
+        build_url = reverse("upgrader:api_build_detail", args=[build.pk])
+        self._login("other")
+        self.assertEqual(self.client.get(build_url).status_code, 404)
+        self._login()
+        category_url = reverse("upgrader:api_category_detail", args=[category.pk])
+        response = self.client.put(
+            category_url, {"name": "Renamed"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        category.refresh_from_db()
+        self.assertEqual(category.organization_id, self.org.pk)
+        self._login("other")
+        self.assertEqual(self.client.get(build_url).status_code, 404)
 
 
 class TestBatchUpgradeOperationViews(TestAPIUpgraderMixin, TestCase):
@@ -2169,6 +2229,90 @@ class TestDeviceFirmwareImageViews(TestAPIUpgraderMixin, TestCase):
             "Firmware upgrades are not allowed for deactivated devices.",
             str(serializer.errors),
         )
+
+    def test_launch_requires_upgrade_add_permission(self):
+        env = self._create_upgrade_env(device_firmware=False)
+        device = env["d1"]
+        image = env["image1a"]
+        url = reverse("upgrader:api_devicefirmware_detail", args=[device.pk])
+        # This test checks that an Operator cannot start an upgrade even with
+        # permission to add or change device firmware. Operators can only view
+        # firmware by default, so grant those permissions here.
+        self.operator.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label=DeviceFirmware._meta.app_label,
+                content_type__model=DeviceFirmware._meta.model_name,
+                codename__in=(
+                    f"add_{DeviceFirmware._meta.model_name}",
+                    f"change_{DeviceFirmware._meta.model_name}",
+                ),
+            )
+        )
+        self._login(username=self.operator.username)
+
+        with self.subTest("PUT-as-create needs upgrade add permission"):
+            response = self.client.put(
+                url, {"image": image.pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 403)
+            self.assertFalse(DeviceFirmware.objects.filter(device=device).exists())
+
+        firmware = self._create_device_firmware(
+            device=device, image=image, device_connection=False, installed=True
+        )
+        existing_operation = self._create_upgrade_operation(
+            device_fw=firmware, status="success"
+        )
+        with self.subTest("Saving the same installed image does not launch an upgrade"):
+            response = self.client.patch(
+                url, {"image": image.pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 200)
+
+        with self.subTest("Changing the image needs upgrade add permission"):
+            response = self.client.patch(
+                url, {"image": env["image2a"].pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 403)
+            firmware.refresh_from_db()
+            self.assertEqual(firmware.image, image)
+
+        with self.subTest("Saving the same uninstalled image would launch an upgrade"):
+            firmware.installed = False
+            firmware.save(upgrade=False)
+            response = self.client.patch(url, {}, content_type="application/json")
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(list(UpgradeOperation.objects.all()), [existing_operation])
+
+        self.operator.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label=UpgradeOperation._meta.app_label,
+                codename=f"add_{UpgradeOperation._meta.model_name}",
+            )
+        )
+        with self.subTest("Both permissions allow the upgrade"):
+            response = self.client.patch(
+                url, {"image": env["image2a"].pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(UpgradeOperation.objects.count(), 2)
+
+        with self.subTest("Both permissions still require organization access"):
+            other_device = env["d2"]
+            other_device.organization = self._create_org(
+                name="Unmanaged", slug="unmanaged"
+            )
+            other_device.save()
+            other_url = reverse(
+                "upgrader:api_devicefirmware_detail", args=[other_device.pk]
+            )
+            response = self.client.put(
+                other_url, {"image": env["image2b"].pk}, content_type="application/json"
+            )
+            self.assertEqual(response.status_code, 404)
+            self.assertFalse(
+                DeviceFirmware.objects.filter(device=other_device).exists()
+            )
 
 
 class TestDeviceUpgradeOperationViews(TestAPIUpgraderMixin, TestCase):

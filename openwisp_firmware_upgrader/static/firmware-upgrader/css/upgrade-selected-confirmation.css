@@ -10,6 +10,10 @@
 .jsoneditor-wrapper label {
   width: auto;
 }
+/* Controller's fixed field-label width makes long checkbox descriptions wrap. */
+.jsoneditor-wrapper div.jsoneditor div[data-schematype="boolean"] .form-row > label {
+  width: auto;
+}
 .jsoneditor-wrapper fieldset {
   margin-bottom: 0;
 }
@@ -19,14 +23,13 @@ input.special {
 .select2-input + .select2 .select2-selection {
   min-width: auto !important;
 }
-fieldset.aligned label.is-persistent-checkbox {
+#main fieldset.aligned label.is-persistent-checkbox {
   display: flex;
   width: auto;
   min-width: 0;
   max-width: none;
   align-items: center;
   gap: 8px;
-  padding: 0 12px;
   margin: 0;
   font-weight: normal;
   color: inherit;

@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import swapper
 from channels.testing import ChannelsLiveServerTestCase
@@ -9,6 +10,7 @@ from django.core.management import call_command
 from django.test import tag
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.formats import localize
 from reversion.models import Version
 from selenium.common.exceptions import (
     NoSuchElementException,
@@ -208,6 +210,9 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
     @patch(_mock_upgrade, return_value=True)
     def test_batch_upgrade_upgrade_options(self, *args):
         with patch(self._mock_connect, return_value=True):
+            original_size = self.web_driver.get_window_size()
+            self.addCleanup(self.web_driver.set_window_size, **original_size)
+            self.web_driver.set_window_size(1366, 768)
             _, _, _, build2, _, _, _ = self._set_up_env()
             self.login()
             self.open(
@@ -223,6 +228,21 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
 
             # Ensure JSONSchema form is rendered
             self.wait_for_visibility(By.CSS_SELECTOR, ".jsoneditor-wrapper")
+            option_label = self.find_element(
+                By.CSS_SELECTOR,
+                '[data-schemapath="root.o"] .form-row > label',
+            )
+            self.assertGreater(
+                option_label.size["width"],
+                200,
+                "Long upgrade option labels should not be limited to 160px.",
+            )
+            persistent_label = self.find_element(
+                By.CSS_SELECTOR, "#persistence-row label.is-persistent-checkbox"
+            )
+            self.assertEqual(
+                persistent_label.value_of_css_property("padding-left"), "0px"
+            )
             # JSONSchema configuration editor should not be rendered
             self.wait_for_invisibility(
                 By.XPATH,
@@ -332,6 +352,70 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             len(self.find_elements(By.CSS_SELECTOR, "#result_list tbody tr")),
             2,
             "Selecting All should display every upgrade operation.",
+        )
+        self.assertTrue(self.web_driver.current_url.endswith("#upgrade-operations"))
+        self.assertGreater(
+            self.web_driver.execute_script("return window.scrollY;"),
+            0,
+            "Selecting All should keep the page on the upgrade operations table.",
+        )
+
+    def test_batch_progress_without_websocket(self):
+        """Without the websocket an in-progress batch still shows its bar."""
+        _, _, _, build2, _, image, device = self._set_up_env()
+        batch = BatchUpgradeOperation.objects.create(build=build2, status="in-progress")
+        UpgradeOperation.objects.create(
+            device=device, image=image, batch=batch, status="in-progress"
+        )
+        self.login()
+        self.open(
+            reverse(
+                f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
+                args=[batch.pk],
+            )
+        )
+        self.wait_for_visibility(
+            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text", timeout=10
+        )
+        self.assertEqual(
+            self.find_element(
+                By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-text"
+            ).text,
+            "0%",
+        )
+        self.wait_for_presence(
+            By.CSS_SELECTOR, ".batch-main-progress .upgrade-progress-fill.in-progress"
+        )
+        self.assertEqual(
+            self.web_driver.find_elements(By.CSS_SELECTOR, ".batch-progress-loader"),
+            [],
+            "The loader should be replaced when the websocket cannot connect.",
+        )
+
+    def test_batch_upgrade_operation_clear_filters(self):
+        org, _, _, build2, _, image, device = self._set_up_env()
+        batch = BatchUpgradeOperation.objects.create(build=build2)
+        UpgradeOperation.objects.create(
+            device=device, image=image, batch=batch, status="success"
+        )
+        path = reverse(
+            f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
+            args=[batch.pk],
+        )
+        self.login()
+        self.open(f"{path}?status=success")
+        clear_link = self.find_element(By.CSS_SELECTOR, "#changelist-filter-clear a")
+        self.web_driver.execute_script("arguments[0].click();", clear_link)
+        self.wait_until(EC.staleness_of(clear_link))
+        self.wait_for_visibility(By.CSS_SELECTOR, "#result_list tbody tr")
+        self.assertTrue(
+            self.web_driver.current_url.endswith(f"{path}#upgrade-operations"),
+            "Clearing the filters should keep the table anchor without a query.",
+        )
+        self.assertEqual(
+            self.web_driver.find_elements(By.ID, "changelist-filter-clear"),
+            [],
+            "No clear button should be shown once the filters are cleared.",
         )
 
     @patch(_mock_upgrade, return_value=True)
@@ -868,6 +952,80 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
         self.assertEqual(self.web_driver.find_elements(By.ID, "batch-cancel-btn"), [])
         self._assert_no_js_errors(ignore_websockets=True)
 
+    def test_batch_dates_use_browser_timezone(self):
+        _, _, _, build, _, _, _ = self._set_up_env()
+        scheduled = (timezone.now() + timedelta(days=1)).replace(
+            hour=17, minute=3, second=0, microsecond=0
+        )
+        batch = BatchUpgradeOperation.objects.create(
+            build=build, status="scheduled", scheduled_at=scheduled
+        )
+        browser_zone = ZoneInfo("Asia/Singapore")
+        browser = scheduled.astimezone(browser_zone)
+        expected_schedule = f"{localize(browser)} (Asia/Singapore)"
+        expected_created = localize(batch.created.astimezone(browser_zone))
+        self.login()
+        self.web_driver.execute_cdp_cmd(
+            "Emulation.setTimezoneOverride", {"timezoneId": "Asia/Singapore"}
+        )
+        try:
+            self.open(
+                reverse(
+                    f"admin:{self.firmware_app_label}_batchupgradeoperation_changelist"
+                )
+            )
+            scheduled_cell = self.find_element(
+                By.CSS_SELECTOR, ".field-scheduled_at_display"
+            ).text
+            self.assertEqual(scheduled_cell, expected_schedule)
+            created_cell = self.find_element(
+                By.CSS_SELECTOR, ".field-created_display"
+            ).text
+            self.assertEqual(created_cell, expected_created)
+            self.open(
+                reverse(
+                    f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
+                    args=[batch.pk],
+                )
+            )
+            self.hide_loading_overlay()
+            scheduled_field = self.find_element(
+                By.CSS_SELECTOR, ".field-scheduled_at_display .readonly"
+            ).text
+            self.assertEqual(scheduled_field, expected_schedule)
+            self.assertEqual(
+                self.find_element(
+                    By.CSS_SELECTOR, ".field-modified_display .readonly"
+                ).text,
+                localize(batch.modified.astimezone(browser_zone)),
+            )
+            self.find_element(By.ID, "batch-reschedule-btn").click()
+            self.assertEqual(
+                self.find_element(By.CSS_SELECTOR, ".ow-schedule-tz-note").text,
+                "Entered in your timezone (Asia/Singapore). "
+                "The server runs in Europe/Rome.",
+            )
+            date_format = self.web_driver.execute_script(
+                "return get_format('DATE_INPUT_FORMATS')[0];"
+            )
+            date_input = self.find_element(By.NAME, "scheduled_at_0")
+            self.assertEqual(
+                date_input.get_attribute("value"), browser.strftime(date_format)
+            )
+            self.assertEqual(
+                self.find_element(By.NAME, "scheduled_at_1").get_attribute("value"),
+                browser.strftime("%H:%M"),
+            )
+            self.find_element(By.ID, "batch-reschedule-save").click()
+            self.wait_until(EC.staleness_of(date_input))
+            batch.refresh_from_db()
+            self.assertEqual(batch.scheduled_at, scheduled)
+            self._assert_no_js_errors(ignore_websockets=True)
+        finally:
+            self.web_driver.execute_cdp_cmd(
+                "Emulation.setTimezoneOverride", {"timezoneId": ""}
+            )
+
     def test_batch_schedule_uses_server_timezone_when_browser_timezone_unavailable(
         self,
     ):
@@ -879,7 +1037,6 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             build=build, status="scheduled", scheduled_at=scheduled
         )
         self.login()
-        # Simulate timezone detection failing before either page initializer runs.
         script = self.web_driver.execute_cdp_cmd(
             "Page.addScriptToEvaluateOnNewDocument",
             {
@@ -899,6 +1056,12 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
                 "Page.removeScriptToEvaluateOnNewDocument", script
             )
         self.hide_loading_overlay()
+        self.assertIn(
+            "(Europe/Rome)",
+            self.find_element(
+                By.CSS_SELECTOR, ".field-scheduled_at_display .readonly"
+            ).text,
+        )
         self.find_element(By.ID, "batch-reschedule-btn").click()
         self.assertEqual(
             self.find_element(By.CSS_SELECTOR, ".ow-schedule-tz-note").text,
@@ -914,7 +1077,7 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
         )
         self.assertEqual(
             self.find_element(By.NAME, "scheduled_at_1").get_attribute("value"),
-            timezone.localtime(scheduled).strftime("%H:%M:%S"),
+            timezone.localtime(scheduled).strftime("%H:%M"),
         )
         self.find_element(By.ID, "batch-reschedule-save").click()
         self.wait_until(EC.staleness_of(date_input))
@@ -1084,6 +1247,29 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
                 )
             )
             self.wait_for_invisibility(By.CSS_SELECTOR, ".submit-row")
+
+    def test_mass_upgrade_non_boolean_option_label_width(self):
+        schema = {
+            "type": "object",
+            "properties": {"custom": {"type": "string", "title": "Custom option"}},
+        }
+        with patch.object(OpenWrt, "SCHEMA", schema):
+            _, _, _, build, _, _, _ = self._set_up_env()
+            self.login()
+            self.open(
+                reverse(
+                    f"admin:{self.firmware_app_label}_build_change", args=[build.id]
+                )
+            )
+            self.find_element(
+                By.CSS_SELECTOR,
+                '.title-wrapper .object-tools form button[type="submit"]',
+            ).click()
+            self.wait_for_visibility(By.CSS_SELECTOR, ".jsoneditor-wrapper")
+            option_label = self.find_element(
+                By.CSS_SELECTOR, '[data-schemapath="root.custom"] .form-row > label'
+            )
+            self.assertEqual(option_label.value_of_css_property("width"), "160px")
 
 
 @tag("selenium_tests")
@@ -1785,6 +1971,16 @@ class TestRealTimeProgress(
         self._wait_for_realtime_update(
             lambda driver: self._check_operation_progress("in-progress", "width: 50%"),
         )
+        self.assertCountEqual(
+            [
+                label.get_attribute("textContent")
+                for label in self.find_elements(
+                    By.CSS_SELECTOR,
+                    "#result_list .upgrade-progress-text:not(.on-fill)",
+                )
+            ],
+            ["in progress 50%", "in progress 10%"],
+        )
         publisher.publish_operation_progress(
             operation_id=str(operation1.pk),
             status="success",
@@ -1794,6 +1990,16 @@ class TestRealTimeProgress(
         )
         self._wait_for_realtime_update(
             lambda driver: self._check_operation_progress("success", "width: 100%"),
+        )
+        self.assertCountEqual(
+            [
+                label.get_attribute("textContent")
+                for label in self.find_elements(
+                    By.CSS_SELECTOR,
+                    "#result_list .upgrade-progress-text:not(.on-fill)",
+                )
+            ],
+            ["success", "in progress 10%"],
         )
         self._assert_no_js_errors()
 
@@ -1945,6 +2151,11 @@ class TestRealTimeProgress(
         )
         operation.refresh_from_db()
         self._prepare_batch(batch)
+        browser_zone = ZoneInfo(
+            self.web_driver.execute_script(
+                "return Intl.DateTimeFormat().resolvedOptions().timeZone;"
+            )
+        )
         row_selector = f'#result_list .status-cell[data-operation-id="{operation.pk}"]'
         original_modified = (
             self.find_element(By.CSS_SELECTOR, row_selector)
@@ -1952,19 +2163,16 @@ class TestRealTimeProgress(
             .find_element(By.CSS_SELECTOR, "td.last-updated-cell")
             .text
         )
+        self.assertEqual(
+            original_modified, localize(operation.modified.astimezone(browser_zone))
+        )
         next_retry_at = timezone.now() + timedelta(hours=1)
         operation.status = "pending"
         operation.retry_count = 2
         operation.next_retry_at = next_retry_at
         operation.save()
-        expected_next_retry = self.web_driver.execute_script(
-            "return getFormattedDateTimeString(arguments[0]);",
-            next_retry_at.isoformat(),
-        )
-        expected_modified = self.web_driver.execute_script(
-            "return getFormattedDateTimeString(arguments[0]);",
-            operation.modified.isoformat(),
-        )
+        expected_next_retry = localize(next_retry_at.astimezone(browser_zone))
+        expected_modified = localize(operation.modified.astimezone(browser_zone))
 
         def retry_details_are_updated(driver):
             row = driver.find_element(By.CSS_SELECTOR, row_selector).find_element(
