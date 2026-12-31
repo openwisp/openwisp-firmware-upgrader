@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import uuid
@@ -6,6 +7,7 @@ from time import sleep
 
 import jsonschema
 from billiard import Process, Queue
+from celery.exceptions import SoftTimeLimitExceeded
 from django.utils.translation import gettext_lazy as _
 
 from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
@@ -19,7 +21,9 @@ from ..exceptions import (
     UpgradeNotNeeded,
 )
 from ..settings import OPENWRT_SETTINGS
-from ..utils import UpgradeProgress
+from ..utils import UpgradeProgress, describe_exception
+
+logger = logging.getLogger(__name__)
 
 
 class OpenWrt(object):
@@ -157,8 +161,14 @@ class OpenWrt(object):
         self.check_memory(image_file)
         try:
             self.connection.connector_instance.upload(image_file, remote_path)
+        except SoftTimeLimitExceeded:
+            raise
         except Exception as e:
-            raise RecoverableFailure(str(e))
+            logger.exception("Firmware image upload failed")
+            raise RecoverableFailure(
+                _("Firmware image upload failed: %(reason)s")
+                % {"reason": describe_exception(e)}
+            ) from e
 
     def _verify_device_uuid(self):
         """

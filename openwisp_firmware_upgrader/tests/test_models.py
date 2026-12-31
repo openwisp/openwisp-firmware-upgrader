@@ -1179,6 +1179,13 @@ class TestModels(TestUpgraderMixin, TestCase):
         self.assertEqual(op.retry_count, 0)
         self.assertIsNone(op.next_retry_at)
 
+    def test_failure_without_message(self):
+        op = self._create_upgrade_operation(is_persistent=False)
+        op._recoverable_failure_handler(recoverable=False, error=RecoverableFailure())
+        self.assertIn(
+            "Upgrade failed: RecoverableFailure (no error details provided).", op.log
+        )
+
     def test_retry_backoff(self):
         op = self._create_upgrade_operation(is_persistent=True)
         options = app_settings.PERSISTENT_RETRY_OPTIONS

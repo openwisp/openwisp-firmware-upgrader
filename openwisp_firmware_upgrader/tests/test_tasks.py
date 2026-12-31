@@ -1,7 +1,7 @@
 from datetime import timedelta
 from unittest import mock
 
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from django.test import TransactionTestCase
 from django.utils import timezone
 
@@ -252,6 +252,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             tasks.check_pending_upgrades.run()
         op.refresh_from_db()
         self.assertEqual(op.status, "pending")
+        self.assertEqual(op.retry_count, 2)
         self.assertIsNone(op.claimed_at)
         self.assertGreater(op.next_retry_at, now)
         mocked_dispatch.assert_not_called()
@@ -451,6 +452,51 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         batch = self._create_scheduled_batch(env["build2"], firmwareless=False)
         tasks.execute_scheduled_upgrades.run()
         mocked_dispatch.assert_called_once_with(batch.pk, False)
+
+    @mock.patch(_mock_upgrade, side_effect=RecoverableFailure("upload failed"))
+    def test_persistent_retry_expires_with_claim(self, *args):
+        device_fw = self._create_device_firmware()
+        claim_timeout = app_settings.PERSISTENT_RETRY_OPTIONS["claim_timeout"]
+        started = timezone.now()
+        attempt = started + timedelta(minutes=50)
+
+        def get_retry_expires(is_persistent):
+            retry_expires = []
+
+            def retry(*args, **kwargs):
+                retry_expires.append(tasks.upgrade_firmware.request.expires)
+                raise Retry()
+
+            op = UpgradeOperation.objects.create(
+                device=device_fw.device,
+                image=device_fw.image,
+                status="in-progress",
+                is_persistent=is_persistent,
+                claimed_at=started if is_persistent else None,
+            )
+            tasks.upgrade_firmware.push_request()
+            try:
+                with time_travel(attempt), mock.patch(
+                    self._mock_connect, return_value=True
+                ), mock.patch.object(
+                    tasks.upgrade_firmware, "retry", side_effect=retry
+                ), self.assertRaises(
+                    Retry
+                ):
+                    tasks.upgrade_firmware.run(op.pk)
+            finally:
+                tasks.upgrade_firmware.pop_request()
+                op.delete()
+            return retry_expires
+
+        with self.subTest("Persistent retry expires with the refreshed claim"):
+            self.assertEqual(
+                get_retry_expires(is_persistent=True),
+                [attempt + timedelta(seconds=claim_timeout)],
+            )
+
+        with self.subTest("Non-persistent retry has no expiry"):
+            self.assertEqual(get_retry_expires(is_persistent=False), [None])
 
     def test_retry_lifecycle(self):
         """Retry an offline persistent upgrade until it succeeds after recovery."""

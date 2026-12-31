@@ -1,4 +1,5 @@
 import logging
+from datetime import timedelta
 
 import swapper
 from celery import shared_task
@@ -45,6 +46,12 @@ def upgrade_firmware(self, operation_id):
             "or a related object has been deleted"
         )
         return
+    except RecoverableFailure:
+        if operation.claimed_at:
+            self.request.expires = operation.claimed_at + timedelta(
+                seconds=app_settings.PERSISTENT_RETRY_OPTIONS["claim_timeout"]
+            )
+        raise
     except SoftTimeLimitExceeded:
         claimed = UpgradeOperation.objects.filter(
             pk=operation.pk, status="in-progress"
