@@ -384,13 +384,17 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
             "Upgrade operation in progress",
             "Trying to reconnect to device at 127.0.0.1 (attempt n.1)",
             "Device not reachable yet",
-            "Upgrade failed: device was not reachable after upgrade",
+            (
+                "The system has given up because the device did not reconnect after "
+                "the upgrade. The firmware image may have been flashed, but this "
+                "could not be verified. On-site inspection is recommended."
+            ),
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)
         self.assertTrue(device_fw.installed)
         self.assertFalse(device_conn.is_working)
-        self.assertIn("Upgrade failed", device_conn.failure_reason)
+        self.assertIn("The system has given up", device_conn.failure_reason)
         self.assertTrue(device_conn.last_attempt > start_time)
 
     @patch("scp.SCPClient.putfo")
@@ -593,7 +597,11 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
             "Trying to reconnect to device at 127.0.0.1 (attempt n.1)",
             "Trying to reconnect to device at 127.0.0.1 (attempt n.2)",
             "Trying to reconnect to device at 192.168.99.254, 127.0.0.1 (attempt n.3)",
-            "Upgrade failed: device was not reachable after upgrade",
+            (
+                "The system has given up because the device did not reconnect after "
+                "the upgrade. The firmware image may have been flashed, but this "
+                "could not be verified. On-site inspection is recommended."
+            ),
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)

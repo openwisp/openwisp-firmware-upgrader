@@ -3,7 +3,7 @@ from datetime import timezone as datetime_timezone
 from unittest import mock
 
 from celery.exceptions import Retry, SoftTimeLimitExceeded
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
 
@@ -14,6 +14,7 @@ from .. import tasks
 from ..exceptions import RecoverableFailure
 from ..swapper import load_model
 from ..utils import UpgradeProgress
+from ..websockets import UpgradeProgressPublisher
 from .base import TestUpgraderMixin, time_travel
 
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
@@ -578,3 +579,55 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                 tasks.upgrade_firmware.run(op.pk)
         retry.assert_called_once()
         logged.assert_called_once()
+
+    def test_completion_timestamp_sent_to_live_admin(self):
+        device_fw = self._create_device_firmware()
+        op = UpgradeOperation.objects.create(
+            device=device_fw.device, image=device_fw.image, status="in-progress"
+        )
+
+        def finish(operation, **kwargs):
+            operation.status = "success"
+            operation._commit_result()
+
+        with mock.patch.object(
+            UpgradeOperation, "upgrade", autospec=True, side_effect=finish
+        ), mock.patch.object(
+            UpgradeProgressPublisher, "publish_operation_update"
+        ) as publish:
+            tasks.upgrade_firmware.run(op.pk)
+        op.refresh_from_db()
+        self.assertIn("Attempt succeeded at", op.log)
+        self.assertIn("Attempt succeeded at", publish.call_args.args[0]["log"])
+
+    def test_attempt_timestamp_not_sent_after_rollback(self):
+        device_fw = self._create_device_firmware()
+        op = UpgradeOperation.objects.create(
+            device=device_fw.device, image=device_fw.image, status="in-progress"
+        )
+        with mock.patch.object(
+            UpgradeProgressPublisher, "publish_operation_update"
+        ) as publish:
+            with self.assertRaisesMessage(
+                RuntimeError, "rollback"
+            ), transaction.atomic():
+                op.log_attempt(start=True)
+                publish.assert_not_called()
+                raise RuntimeError("rollback")
+        publish.assert_not_called()
+        op.refresh_from_db()
+        self.assertNotIn("Attempt started at", op.log)
+
+    def test_attempt_timestamp_sent_after_commit(self):
+        device_fw = self._create_device_firmware()
+        op = UpgradeOperation.objects.create(
+            device=device_fw.device, image=device_fw.image, status="in-progress"
+        )
+        with mock.patch.object(
+            UpgradeProgressPublisher, "publish_operation_update"
+        ) as publish:
+            with transaction.atomic():
+                op.log_attempt(start=True)
+                publish.assert_not_called()
+            publish.assert_called_once()
+        self.assertIn("Attempt started at", publish.call_args.args[0]["log"])

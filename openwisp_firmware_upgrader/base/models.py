@@ -1804,7 +1804,8 @@ class AbstractUpgradeOperation(
             operation = self._meta.model.objects.select_for_update().get(pk=self.pk)
             if start and operation.status != "in-progress":
                 return False
-            timestamp = timezone.now().astimezone(datetime_timezone.utc)
+            operation.modified = timezone.now()
+            timestamp = operation.modified.astimezone(datetime_timezone.utc)
             timestamp = timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")
             if start:
                 line = _("Attempt started at %(time)s.") % {"time": timestamp}
@@ -1815,15 +1816,17 @@ class AbstractUpgradeOperation(
             operation.log_line(line, save=False)
             # Updating the log alone avoids rerunning terminal-status side effects.
             self._meta.model.objects.filter(pk=self.pk).update(
-                log=operation.log, modified=timezone.now()
+                log=operation.log, modified=operation.modified
             )
             self.log = operation.log
-        operation._emit_log_updated(line)
+            transaction.on_commit(
+                partial(operation._emit_log_updated, line, log_only=True)
+            )
         return True
 
-    def _emit_log_updated(self, line):
+    def _emit_log_updated(self, line, **kwargs):
         firmware_upgrader_log_updated.send(
-            sender=self.__class__, instance=self, line=line
+            sender=self.__class__, instance=self, line=line, **kwargs
         )
 
     def update_progress(self, progress, save=True):

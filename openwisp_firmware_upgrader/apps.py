@@ -7,6 +7,7 @@ from openwisp_utils.api.apps import ApiAppConfig
 from openwisp_utils.utils import default_or_test
 
 from . import settings as app_settings
+from .signals import firmware_upgrader_log_updated
 from .websockets import BatchUpgradeProgressPublisher, UpgradeProgressPublisher
 
 
@@ -84,6 +85,11 @@ class FirmwareUpdaterConfig(ApiAppConfig):
             UpgradeProgressPublisher.handle_upgrade_operation_post_save,
             sender=UpgradeOperation,
             dispatch_uid="upgrade_operation.websocket_publish",
+        )
+        firmware_upgrader_log_updated.connect(
+            UpgradeProgressPublisher.handle_log_updated,
+            sender=UpgradeOperation,
+            dispatch_uid="upgrade_operation.websocket_log_publish",
         )
         post_save.connect(
             BatchUpgradeProgressPublisher.handle_batch_upgrade_operation_saved,

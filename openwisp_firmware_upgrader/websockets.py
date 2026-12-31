@@ -417,7 +417,16 @@ class UpgradeProgressPublisher:
         self.publish_progress({"type": "error", "message": error_message})
 
     @classmethod
-    def handle_upgrade_operation_post_save(cls, sender, instance, created, **kwargs):
+    def handle_log_updated(cls, sender, instance, log_only=False, **kwargs):
+        if log_only:
+            cls.handle_upgrade_operation_post_save(
+                sender, instance, created=False, log_only=True
+            )
+
+    @classmethod
+    def handle_upgrade_operation_post_save(
+        cls, sender, instance, created, log_only=False, **kwargs
+    ):
         """
         Handle UpgradeOperation post_save events by publishing status updates to WebSocket channels.
         """
@@ -436,7 +445,7 @@ class UpgradeProgressPublisher:
                 device_publisher_data[field] = str(device_publisher_data[field])
             device_publisher.publish_operation_update(device_publisher_data)
             # Publish to batch upgrade channel if this operation belongs to a batch
-            if hasattr(instance, "batch") and instance.batch:
+            if not log_only and hasattr(instance, "batch") and instance.batch:
                 batch_publisher = BatchUpgradeProgressPublisher(instance.batch.pk)
                 # Prepare device information
                 device_info = {
