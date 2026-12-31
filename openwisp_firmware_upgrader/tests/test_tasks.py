@@ -514,14 +514,16 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         op.refresh_from_db()
         self.assertEqual(op.status, "success")
 
-    def test_upgrade_attempt_timestamps(self):
+    @mock.patch("openwisp_firmware_upgrader.tasks.logger.warning")
+    @mock.patch.object(tasks.upgrade_firmware, "retry", side_effect=Retry())
+    @timezone.override("Asia/Tokyo")
+    def test_upgrade_attempt_timestamps(self, *args):
         device_fw = self._create_device_firmware()
         now = datetime(2026, 12, 30, 14, 25, tzinfo=datetime_timezone.utc)
         for outcome in ("success", "retry", "timeout", "cancelled", "pending", "error"):
             with self.subTest(outcome=outcome):
-                op = UpgradeOperation.objects.create(
-                    device=device_fw.device,
-                    image=device_fw.image,
+                op = self._create_upgrade_operation(
+                    device_fw=device_fw,
                     status="in-progress",
                 )
 
@@ -536,14 +538,8 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                     operation.status = outcome
                     operation.save(update_fields=["status"])
 
-                with time_travel(now), timezone.override(
-                    "Asia/Tokyo"
-                ), mock.patch.object(
+                with time_travel(now), mock.patch.object(
                     UpgradeOperation, "upgrade", autospec=True, side_effect=upgrade
-                ), mock.patch.object(
-                    tasks.upgrade_firmware, "retry", side_effect=Retry()
-                ), mock.patch(
-                    "openwisp_firmware_upgrader.tasks.logger.warning"
                 ):
                     if outcome == "retry":
                         with self.assertRaises(Retry):
@@ -560,10 +556,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                 op.delete()
 
     def test_timestamp_write_failure_preserves_retry(self):
-        device_fw = self._create_device_firmware()
-        op = UpgradeOperation.objects.create(
-            device=device_fw.device, image=device_fw.image, status="in-progress"
-        )
+        op = self._create_upgrade_operation(status="in-progress")
         with mock.patch.object(
             UpgradeOperation,
             "log_attempt",
@@ -581,10 +574,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         logged.assert_called_once()
 
     def test_completion_timestamp_sent_to_live_admin(self):
-        device_fw = self._create_device_firmware()
-        op = UpgradeOperation.objects.create(
-            device=device_fw.device, image=device_fw.image, status="in-progress"
-        )
+        op = self._create_upgrade_operation(status="in-progress")
 
         def finish(operation, **kwargs):
             operation.status = "success"
@@ -600,34 +590,28 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         self.assertIn("Attempt succeeded at", op.log)
         self.assertIn("Attempt succeeded at", publish.call_args.args[0]["log"])
 
-    def test_attempt_timestamp_not_sent_after_rollback(self):
-        device_fw = self._create_device_firmware()
-        op = UpgradeOperation.objects.create(
-            device=device_fw.device, image=device_fw.image, status="in-progress"
-        )
-        with mock.patch.object(
-            UpgradeProgressPublisher, "publish_operation_update"
-        ) as publish:
-            with self.assertRaisesMessage(
-                RuntimeError, "rollback"
-            ), transaction.atomic():
-                op.log_attempt(start=True)
-                publish.assert_not_called()
-                raise RuntimeError("rollback")
-        publish.assert_not_called()
-        op.refresh_from_db()
-        self.assertNotIn("Attempt started at", op.log)
-
     def test_attempt_timestamp_sent_after_commit(self):
         device_fw = self._create_device_firmware()
-        op = UpgradeOperation.objects.create(
-            device=device_fw.device, image=device_fw.image, status="in-progress"
-        )
-        with mock.patch.object(
-            UpgradeProgressPublisher, "publish_operation_update"
-        ) as publish:
-            with transaction.atomic():
-                op.log_attempt(start=True)
-                publish.assert_not_called()
-            publish.assert_called_once()
-        self.assertIn("Attempt started at", publish.call_args.args[0]["log"])
+        for commit in (True, False):
+            with self.subTest(commit=commit):
+                op = self._create_upgrade_operation(
+                    device_fw=device_fw, status="in-progress"
+                )
+                with mock.patch.object(
+                    UpgradeProgressPublisher, "publish_operation_update"
+                ) as publish:
+                    with transaction.atomic():
+                        op.log_attempt(start=True)
+                        publish.assert_not_called()
+                        if not commit:
+                            transaction.set_rollback(True)
+                    op.refresh_from_db()
+                    if commit:
+                        publish.assert_called_once()
+                        self.assertIn(
+                            "Attempt started at", publish.call_args.args[0]["log"]
+                        )
+                    else:
+                        publish.assert_not_called()
+                        self.assertNotIn("Attempt started at", op.log)
+                op.delete()
