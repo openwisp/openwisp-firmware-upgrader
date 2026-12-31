@@ -1,3 +1,4 @@
+import logging
 from datetime import timedelta
 from html import unescape
 from unittest import mock
@@ -12,10 +13,11 @@ from .. import settings as app_settings
 from .. import tasks
 from ..exceptions import ReconnectionFailed
 from ..swapper import load_model
-from .base import TestUpgraderMixin, time_travel
+from .base import TestUpgraderMixin
 
 UpgradeOperation = load_model("UpgradeOperation")
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
+COMMIT_LOGGER = logging.getLogger("django.db.backends.base")
 
 
 class TestPendingUpgradeReminders(TestUpgraderMixin, TransactionTestCase):
@@ -92,23 +94,23 @@ class TestPendingUpgradeReminders(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(batch.status, "failed")
         self.assertIsNone(batch.last_reminder_at)
 
+    # The test settings disable Django's database logger by default.
+    @mock.patch.object(COMMIT_LOGGER, "disabled", False)
     @mock.patch(
         "openwisp_notifications.signals.notify.send",
         side_effect=RuntimeError("notification backend unavailable"),
     )
     def test_failed_send_records_reminder(self, mocked_notify):
-        now = timezone.now()
-        batch = self._create_batch_upgrade_operation(
-            status="in-progress", is_persistent=True
-        )
-        self._create_pending_op(batch=batch)
-        BatchUpgradeOperation.objects.filter(pk=batch.pk).update(
-            created=now - timedelta(seconds=app_settings.PERSISTENT_REMINDER_PERIOD + 1)
-        )
-        with time_travel(now), self.assertRaisesRegex(
-            RuntimeError, "notification backend unavailable"
-        ):
+        batch = self._create_due_batch()
+        next_callback = mock.Mock()
+        with self.assertLogs(
+            COMMIT_LOGGER, level="ERROR"
+        ) as logs, transaction.atomic():
             tasks.send_pending_upgrade_reminders.run()
+            transaction.on_commit(next_callback)
+        self.assertIn("notification backend unavailable", logs.output[0])
+        mocked_notify.assert_called_once()
+        next_callback.assert_called_once()
         batch.refresh_from_db()
         self.assertIsNotNone(batch.last_reminder_at)
 
@@ -136,7 +138,9 @@ class TestPendingUpgradeReminders(TestUpgraderMixin, TransactionTestCase):
             self._create_pending_op(batch=batch, device_fw=device_fw)
             BatchUpgradeOperation.objects.filter(pk=batch.pk).update(created=stale)
             batches.append(batch)
-        tasks.send_pending_upgrade_reminders.run()
+        with transaction.atomic():
+            tasks.send_pending_upgrade_reminders.run()
+            mocked_notify.assert_not_called()
         self.assertEqual(mocked_notify.call_count, 2)
         notified = {call.kwargs["target"] for call in mocked_notify.call_args_list}
         self.assertEqual(notified, set(batches))
@@ -345,6 +349,7 @@ class TestBatchCompletionNotification(TestUpgraderMixin, TransactionTestCase):
         batch.refresh_from_db()
         self.assertEqual(batch.status, "in-progress")
 
+    @mock.patch.object(COMMIT_LOGGER, "disabled", False)
     @mock.patch(
         "openwisp_notifications.signals.notify.send",
         side_effect=RuntimeError("notification backend unavailable"),
@@ -364,8 +369,9 @@ class TestBatchCompletionNotification(TestUpgraderMixin, TransactionTestCase):
         DeviceConnection = swapper.load_model("connection", "DeviceConnection")
         with mock.patch.object(
             DeviceConnection, "connect", return_value=True
-        ), self.assertRaisesRegex(RuntimeError, "notification backend unavailable"):
+        ), self.assertLogs(COMMIT_LOGGER, level="ERROR") as logs:
             operation.upgrade()
+        self.assertIn("notification backend unavailable", logs.output[0])
         device_firmware.refresh_from_db()
         operation.refresh_from_db()
         batch.refresh_from_db()
