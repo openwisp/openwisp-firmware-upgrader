@@ -600,9 +600,10 @@ class TestDeviceAdmin(TestUpgraderMixin, SeleniumTestMixin, StaticLiveServerTest
             By.CSS_SELECTOR,
             "#ow-cancel-confirmation-modal .ow-cancel-confirmation-title",
         )
-        self.wait_until(
-            lambda driver: driver.find_element(*title).text.strip()
-            == "STOP UPGRADE OPERATION"
+        expected_title = "STOP UPGRADE OPERATION"
+        WebDriverWait(self.web_driver, 2).until(
+            lambda driver: driver.find_element(*title).text.strip() == expected_title,
+            message=f"Expected the cancel modal title to read {expected_title!r}.",
         )
         # Test closing modal with No button
         no_button = self.wait_until(
