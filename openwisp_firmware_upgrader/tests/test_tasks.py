@@ -556,25 +556,27 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                 self.assertIn(f"Attempt {end} at 2026-12-30 14:32:00 UTC.", op.log)
                 op.delete()
 
-    def test_timestamp_write_failure_preserves_retry(self):
+    @mock.patch("openwisp_firmware_upgrader.tasks.logger.exception")
+    @mock.patch.object(tasks.upgrade_firmware, "retry", side_effect=Retry())
+    @mock.patch.object(
+        UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
+    )
+    @mock.patch.object(
+        UpgradeOperation,
+        "log_attempt",
+        side_effect=[True, DatabaseError("database unavailable")],
+    )
+    def test_timestamp_write_failure_preserves_retry(
+        self, mocked_log_attempt, mocked_upgrade, retry, logged
+    ):
         op = self._create_upgrade_operation(status="in-progress")
-        with mock.patch.object(
-            UpgradeOperation,
-            "log_attempt",
-            side_effect=[True, DatabaseError("database unavailable")],
-        ), mock.patch.object(
-            UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
-        ), mock.patch.object(
-            tasks.upgrade_firmware, "retry", side_effect=Retry()
-        ) as retry, mock.patch(
-            "openwisp_firmware_upgrader.tasks.logger.exception"
-        ) as logged:
-            with self.assertRaises(Retry):
-                tasks.upgrade_firmware.run(op.pk)
+        with self.assertRaises(Retry):
+            tasks.upgrade_firmware.run(op.pk)
         retry.assert_called_once()
         logged.assert_called_once()
 
-    def test_completion_timestamp_sent_to_live_admin(self):
+    @mock.patch.object(UpgradeProgressPublisher, "publish_operation_update")
+    def test_completion_timestamp_sent_to_live_admin(self, publish):
         op = self._create_upgrade_operation(status="in-progress")
 
         def finish(operation, **kwargs):
@@ -583,15 +585,18 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
 
         with mock.patch.object(
             UpgradeOperation, "upgrade", autospec=True, side_effect=finish
-        ), mock.patch.object(
-            UpgradeProgressPublisher, "publish_operation_update"
-        ) as publish:
+        ):
             tasks.upgrade_firmware.run(op.pk)
         op.refresh_from_db()
         self.assertIn("Attempt succeeded at", op.log)
         self.assertIn("Attempt succeeded at", publish.call_args.args[0]["log"])
 
-    def test_attempt_timestamp_sent_after_commit(self):
+    @mock.patch.object(BatchUpgradeProgressPublisher, "update_batch_status")
+    @mock.patch.object(BatchUpgradeProgressPublisher, "publish_operation_progress")
+    @mock.patch.object(UpgradeProgressPublisher, "publish_operation_update")
+    def test_attempt_timestamp_sent_after_commit(
+        self, publish, batch_progress, batch_status
+    ):
         device_fw = self._create_device_firmware()
         batch = self._create_batch_upgrade_operation(build=device_fw.image.build)
         for commit in (True, False):
@@ -599,46 +604,43 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
                 op = self._create_upgrade_operation(
                     device_fw=device_fw, status="in-progress", batch=batch
                 )
-                with mock.patch.object(
-                    UpgradeProgressPublisher, "publish_operation_update"
-                ) as publish, mock.patch.object(
-                    BatchUpgradeProgressPublisher, "publish_operation_progress"
-                ) as batch_progress, mock.patch.object(
-                    BatchUpgradeProgressPublisher, "update_batch_status"
-                ) as batch_status:
-                    with transaction.atomic():
-                        op.log_attempt(start=True)
-                        publish.assert_not_called()
-                        if not commit:
-                            transaction.set_rollback(True)
-                    op.refresh_from_db()
-                    if commit:
-                        publish.assert_called_once()
-                        self.assertIn(
-                            "Attempt started at", publish.call_args.args[0]["log"]
-                        )
-                    else:
-                        publish.assert_not_called()
-                        self.assertNotIn("Attempt started at", op.log)
-                    batch_progress.assert_not_called()
-                    batch_status.assert_not_called()
+                publish.reset_mock()
+                batch_progress.reset_mock()
+                batch_status.reset_mock()
+                with transaction.atomic():
+                    op.log_attempt(start=True)
+                    publish.assert_not_called()
+                    if not commit:
+                        transaction.set_rollback(True)
+                op.refresh_from_db()
+                if commit:
+                    publish.assert_called_once()
+                    self.assertIn(
+                        "Attempt started at", publish.call_args.args[0]["log"]
+                    )
+                else:
+                    publish.assert_not_called()
+                    self.assertNotIn("Attempt started at", op.log)
+                batch_progress.assert_not_called()
+                batch_status.assert_not_called()
                 op.delete()
 
-    def test_notification_exception_preserves_retry(self):
+    @mock.patch("django.db.backends.base.base.logger.error")
+    @mock.patch.object(tasks.upgrade_firmware, "retry", side_effect=Retry())
+    @mock.patch.object(
+        UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
+    )
+    @mock.patch.object(
+        UpgradeOperation,
+        "_emit_log_updated",
+        side_effect=RedisConnectionError("redis unavailable"),
+    )
+    def test_notification_exception_preserves_retry(
+        self, notify, mocked_upgrade, retry, logged
+    ):
         op = self._create_upgrade_operation(status="in-progress")
-        with mock.patch.object(
-            UpgradeOperation,
-            "_emit_log_updated",
-            side_effect=RedisConnectionError("redis unavailable"),
-        ) as notify, mock.patch.object(
-            UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
-        ), mock.patch.object(
-            tasks.upgrade_firmware, "retry", side_effect=Retry()
-        ) as retry, mock.patch(
-            "django.db.backends.base.base.logger.error"
-        ) as logged:
-            with self.assertRaises(Retry):
-                tasks.upgrade_firmware.run(op.pk)
+        with self.assertRaises(Retry):
+            tasks.upgrade_firmware.run(op.pk)
         self.assertEqual(notify.call_count, 2)
         self.assertEqual(logged.call_count, 2)
         retry.assert_called_once()
