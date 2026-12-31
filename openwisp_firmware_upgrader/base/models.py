@@ -70,6 +70,16 @@ def lock_category(category_id):
     load_model("Category").objects.select_for_update().filter(pk=category_id).first()
 
 
+def _notify_after_commit(**kwargs):
+    """
+    Send a notification after the transaction commits.
+
+    Each callback keeps the arguments it was given. If sending fails, Django
+    logs the error and continues with other work without retrying the send.
+    """
+    transaction.on_commit(lambda: notify.send(**kwargs), robust=True)
+
+
 class UpgradeOptionsMixin(models.Model):
     upgrade_options = models.JSONField(default=dict, blank=True)
 
@@ -1068,17 +1078,12 @@ class AbstractBatchUpgradeOperation(
                     "%(count)d devices are still pending in mass upgrade %(batch)s.",
                     pending_count,
                 ) % {"count": pending_count, "batch": batch}
-                transaction.on_commit(
-                    # Use partial() to bind this batch and message now, even if
-                    # an outer transaction delays the callback past the loop.
-                    partial(
-                        notify.send,
-                        sender=batch,
-                        type="generic_message",
-                        target=batch,
-                        message=escape_notification_message(description),
-                        target_url_suffix="?status=pending",
-                    )
+                _notify_after_commit(
+                    sender=batch,
+                    type="generic_message",
+                    target=batch,
+                    message=escape_notification_message(description),
+                    target_url_suffix="?status=pending",
                 )
 
     @staticmethod
@@ -1181,13 +1186,11 @@ class AbstractBatchUpgradeOperation(
             "Mass upgrade %(batch)s failed to start: no selected device could "
             "be upgraded with the target build."
         ) % {"batch": self}
-        transaction.on_commit(
-            lambda: notify.send(
-                sender=self,
-                type="generic_message",
-                target=self,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=self,
+            type="generic_message",
+            target=self,
+            message=escape_notification_message(description),
         )
 
     @cached_property
@@ -1392,13 +1395,11 @@ class AbstractBatchUpgradeOperation(
             "batch": instance,
             "status": instance.get_status_display(),
         }
-        transaction.on_commit(
-            lambda: notify.send(
-                sender=instance,
-                type="generic_message",
-                target=instance,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=instance,
+            type="generic_message",
+            target=instance,
+            message=escape_notification_message(description),
         )
         instance._previous_status = instance.status
 
@@ -1576,13 +1577,11 @@ class AbstractBatchUpgradeOperation(
         description = _("Scheduled mass upgrade %(batch)s has started.") % {
             "batch": self
         }
-        transaction.on_commit(
-            lambda: notify.send(
-                sender=self,
-                type="generic_message",
-                target=self,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=self,
+            type="generic_message",
+            target=self,
+            message=escape_notification_message(description),
         )
 
     def _scheduled_validation_failed(self, reason=None):
@@ -1595,13 +1594,11 @@ class AbstractBatchUpgradeOperation(
                 "Scheduled mass upgrade %(batch)s was not started: no eligible "
                 "devices remained at the scheduled time."
             ) % {"batch": self}
-        transaction.on_commit(
-            lambda: notify.send(
-                sender=self,
-                type="generic_message",
-                target=self,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=self,
+            type="generic_message",
+            target=self,
+            message=escape_notification_message(description),
         )
 
     def _initiator_can_launch(self):
@@ -2020,15 +2017,12 @@ class AbstractUpgradeOperation(
         description = _("Persistent upgrade for device %(device)s failed.") % {
             "device": instance.device
         }
-        transaction.on_commit(
-            partial(
-                notify.send,
-                sender=instance,
-                type="generic_message",
-                target=instance.device,
-                target_url_suffix="#upgradeoperation_set-group",
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=instance,
+            type="generic_message",
+            target=instance.device,
+            target_url_suffix="#upgradeoperation_set-group",
+            message=escape_notification_message(description),
         )
         instance._previous_status = instance.status
 
@@ -2097,8 +2091,7 @@ class AbstractUpgradeOperation(
                 self.refresh_from_db()
                 return False
             if installed:
-                # Commit installation metadata with the result, before a failing
-                # completion notification can interrupt the caller after commit.
+                # Save the installation metadata in the same transaction as the result.
                 self.device.devicefirmware.installed = True
                 self.device.devicefirmware.save(upgrade=False)
             self.claimed_at = None
