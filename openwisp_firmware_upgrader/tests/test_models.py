@@ -1344,6 +1344,10 @@ class TestModels(TestUpgraderMixin, TestCase):
         self.assertEqual(op.retry_count, 1)
         self.assertIsNotNone(op.next_retry_at)
         self.assertIsNone(op.claimed_at)
+        self.assertIn("Attempt started at", op.log)
+        self.assertRegex(
+            op.log, r"Scheduled persistent retry #1 .*\n\nAttempt ended at .* UTC\.$"
+        )
 
     def test_renews_stale_claim(self):
         op = self._create_upgrade_operation(is_persistent=True)
@@ -1381,7 +1385,7 @@ class TestModels(TestUpgraderMixin, TestCase):
             op.upgrade(recoverable=False)
         op.refresh_from_db()
         self.assertEqual(op.status, "cancelled")
-        self.assertIn("cancelled by user", op.log)
+        self.assertRegex(op.log, r"cancelled by user\nOperation ended at .* UTC\.$")
 
     def test_nonpersistent_operation_aborts_without_connection(self):
         op = self._create_upgrade_operation(is_persistent=False)
@@ -1464,6 +1468,10 @@ class TestModels(TestUpgraderMixin, TestCase):
         pending_op.cancel()
         pending_op.refresh_from_db()
         self.assertEqual(pending_op.status, "cancelled")
+        self.assertRegex(
+            pending_op.log, r"cancelled by user\nOperation ended at .* UTC\.$"
+        )
+        self.assertNotIn("Attempt ended at", pending_op.log)
 
     def test_pending_operation_blocks_upgrade(self):
         device_fw, batch, _ = self._create_batch_with_pending_operation()

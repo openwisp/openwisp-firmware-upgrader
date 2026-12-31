@@ -1,7 +1,6 @@
 import logging
 import random
-from datetime import timedelta
-from datetime import timezone as datetime_timezone
+from datetime import UTC, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -1799,37 +1798,38 @@ class AbstractUpgradeOperation(
                 self.save(update_fields=update_fields)
             self._emit_log_updated(line)
 
-    def log_attempt(self, start=False):
-        with transaction.atomic():
-            operation = self._meta.model.objects.select_for_update().get(pk=self.pk)
-            if start and operation.status != "in-progress":
-                return False
-            operation.modified = timezone.now()
-            timestamp = operation.modified.astimezone(datetime_timezone.utc)
-            timestamp = timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")
-            if start:
-                line = _("Attempt started at %(time)s.") % {"time": timestamp}
-            elif operation.status == "success":
-                line = _("Attempt succeeded at %(time)s.") % {"time": timestamp}
-            else:
-                line = _("Attempt ended at %(time)s.") % {"time": timestamp}
-            operation.log_line(line, save=False)
-            # Updating the log alone avoids rerunning terminal-status side effects.
-            self._meta.model.objects.filter(pk=self.pk).update(
-                log=operation.log, modified=operation.modified
-            )
-            self.log = operation.log
-            transaction.on_commit(
-                lambda: operation._emit_log_updated(line, log_only=True),
-                # robust=True logs unexpected exceptions without stopping.
-                robust=True,
-            )
-        return True
-
-    def _emit_log_updated(self, line, **kwargs):
+    def _emit_log_updated(self, line):
         firmware_upgrader_log_updated.send(
-            sender=self.__class__, instance=self, line=line, **kwargs
+            sender=self.__class__, instance=self, line=line
         )
+
+    def _log_timestamp(self, start=False):
+        """
+        Append the UTC time to the log. The caller saves it with the next
+        update so the timestamp does not trigger a separate notification.
+        """
+        timestamp = timezone.now().astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        if start:
+            message = _("Attempt started at %(time)s.")
+        elif self.status == "success":
+            message = _("Attempt succeeded at %(time)s.")
+        elif self.status == "cancelled":
+            # Users can also cancel between attempts while waiting for a retry.
+            message = _("Operation ended at %(time)s.")
+        else:
+            message = _("Attempt ended at %(time)s.")
+        self.log_line(message % {"time": timestamp}, save=False)
+
+    def log_attempt_end(self, line, update_fields=None):
+        """
+        Record why the attempt stopped and when it ended in one save.
+        Immediate retries, pre-flash timeouts and cancellations each save
+        their own message here because they skip the usual result save.
+        """
+        self.log_line(line, save=False)
+        self._log_timestamp()
+        self.save(update_fields=update_fields)
+        self._emit_log_updated(line)
 
     def update_progress(self, progress, save=True):
         """Update progress with validation."""
@@ -1888,7 +1888,7 @@ class AbstractUpgradeOperation(
             # 2. get any log ling which may have been written
             #    concurrently in background workers, so we avoid overwriting
             self.refresh_from_db()
-            self.log_line(_("Upgrade operation has been cancelled by user"))
+            self.log_attempt_end(_("Upgrade operation has been cancelled by user"))
 
     def _calculate_next_retry(self):
         options = app_settings.PERSISTENT_RETRY_OPTIONS
@@ -2041,7 +2041,7 @@ class AbstractUpgradeOperation(
                 _("Detected a recoverable failure: %(cause)s.\n") % {"cause": cause},
                 save=False,
             )
-            self.log_line(
+            self.log_attempt_end(
                 _("The upgrade operation will be retried soon."),
                 update_fields=["log"],
             )
@@ -2079,6 +2079,11 @@ class AbstractUpgradeOperation(
                     .objects.select_for_update()
                     .get(pk=self.batch_id)
                 )
+            # Skip trailing newlines and get the last message before appending
+            # the time. Otherwise the log signal would send only the timestamp
+            # and subscribers would miss messages such as the timeout warning.
+            result_line = (self.log or "").rstrip("\n").rsplit("\n", 1)[-1]
+            self._log_timestamp()
             claimed = self._meta.model.objects.filter(
                 pk=self.pk, status="in-progress"
             ).update(
@@ -2110,13 +2115,14 @@ class AbstractUpgradeOperation(
                     "modified",
                 ]
             )
-            self._emit_log_updated((self.log or "").rstrip("\n").rsplit("\n", 1)[-1])
+            self._emit_log_updated(result_line)
             return True
 
     def upgrade(self, recoverable=True):
         # Do not run if operation is not in-progress (eg: cancelled, aborted, success, failed)
         if self.status != "in-progress":
             return
+        self._log_timestamp(start=True)
         if self.claimed_at is not None:
             now = timezone.now()
             self._meta.model.objects.filter(pk=self.pk, status="in-progress").update(

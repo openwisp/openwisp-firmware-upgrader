@@ -1,12 +1,9 @@
-from datetime import datetime, timedelta
-from datetime import timezone as datetime_timezone
+from datetime import timedelta
 from unittest import mock
 
-from celery.exceptions import Retry, SoftTimeLimitExceeded
-from django.db import DatabaseError, transaction
+from celery.exceptions import SoftTimeLimitExceeded
 from django.test import TransactionTestCase
 from django.utils import timezone
-from redis.exceptions import ConnectionError as RedisConnectionError
 
 from openwisp_utils.tests import capture_any_output
 
@@ -15,7 +12,6 @@ from .. import tasks
 from ..exceptions import RecoverableFailure
 from ..swapper import load_model
 from ..utils import UpgradeProgress
-from ..websockets import BatchUpgradeProgressPublisher, UpgradeProgressPublisher
 from .base import TestUpgraderMixin, time_travel
 
 BatchUpgradeOperation = load_model("BatchUpgradeOperation")
@@ -38,7 +34,10 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             tasks.upgrade_firmware.run(operation.pk)
         operation.refresh_from_db()
         self.assertEqual(operation.status, "failed")
-        self.assertIn("Operation timed out.", operation.log)
+        self.assertEqual(
+            operation.log,
+            f"Operation timed out.\nAttempt ended at {timed_out_at:%Y-%m-%d %H:%M:%S} UTC.",
+        )
         self.assertEqual(operation.modified, timed_out_at)
         mocked_warning.assert_called_once_with(
             "SoftTimeLimitExceeded raised in upgrade_firmware task"
@@ -80,6 +79,7 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
         mocked_upgrade.assert_not_called()
         op.refresh_from_db()
         self.assertEqual(op.status, "cancelled")
+        self.assertEqual(op.log, "")
 
     @mock.patch(_mock_upgrade, return_value=True)
     def test_cancellation_before_upgrade_dispatch(self, mocked_upgrade):
@@ -514,133 +514,3 @@ class TestTasks(TestUpgraderMixin, TransactionTestCase):
             tasks.check_pending_upgrades.run()
         op.refresh_from_db()
         self.assertEqual(op.status, "success")
-
-    @mock.patch("openwisp_firmware_upgrader.tasks.logger.warning")
-    @mock.patch.object(tasks.upgrade_firmware, "retry", side_effect=Retry())
-    @timezone.override("Asia/Tokyo")
-    def test_upgrade_attempt_timestamps(self, *args):
-        device_fw = self._create_device_firmware()
-        now = datetime(2026, 12, 30, 14, 25, tzinfo=datetime_timezone.utc)
-        for outcome in ("success", "retry", "timeout", "cancelled", "pending", "error"):
-            with self.subTest(outcome=outcome):
-                op = self._create_upgrade_operation(
-                    device_fw=device_fw,
-                    status="in-progress",
-                )
-
-                def upgrade(operation, **kwargs):
-                    timezone.now.return_value = now + timedelta(minutes=7)
-                    if outcome == "retry":
-                        raise RecoverableFailure("offline")
-                    if outcome == "timeout":
-                        raise SoftTimeLimitExceeded()
-                    if outcome == "error":
-                        raise RuntimeError("unexpected error")
-                    operation.status = outcome
-                    operation.save(update_fields=["status"])
-
-                with time_travel(now), mock.patch.object(
-                    UpgradeOperation, "upgrade", autospec=True, side_effect=upgrade
-                ):
-                    if outcome == "retry":
-                        with self.assertRaises(Retry):
-                            tasks.upgrade_firmware.run(op.pk)
-                    elif outcome == "error":
-                        with self.assertRaisesMessage(RuntimeError, "unexpected error"):
-                            tasks.upgrade_firmware.run(op.pk)
-                    else:
-                        tasks.upgrade_firmware.run(op.pk)
-                op.refresh_from_db()
-                end = "succeeded" if outcome == "success" else "ended"
-                self.assertIn("Attempt started at 2026-12-30 14:25:00 UTC.", op.log)
-                self.assertIn(f"Attempt {end} at 2026-12-30 14:32:00 UTC.", op.log)
-                op.delete()
-
-    @mock.patch("openwisp_firmware_upgrader.tasks.logger.exception")
-    @mock.patch.object(tasks.upgrade_firmware, "retry", side_effect=Retry())
-    @mock.patch.object(
-        UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
-    )
-    @mock.patch.object(
-        UpgradeOperation,
-        "log_attempt",
-        side_effect=[True, DatabaseError("database unavailable")],
-    )
-    def test_timestamp_write_failure_preserves_retry(
-        self, mocked_log_attempt, mocked_upgrade, retry, logged
-    ):
-        op = self._create_upgrade_operation(status="in-progress")
-        with self.assertRaises(Retry):
-            tasks.upgrade_firmware.run(op.pk)
-        retry.assert_called_once()
-        logged.assert_called_once()
-
-    @mock.patch.object(UpgradeProgressPublisher, "publish_operation_update")
-    def test_completion_timestamp_sent_to_live_admin(self, publish):
-        op = self._create_upgrade_operation(status="in-progress")
-
-        def finish(operation, **kwargs):
-            operation.status = "success"
-            operation._commit_result()
-
-        with mock.patch.object(
-            UpgradeOperation, "upgrade", autospec=True, side_effect=finish
-        ):
-            tasks.upgrade_firmware.run(op.pk)
-        op.refresh_from_db()
-        self.assertIn("Attempt succeeded at", op.log)
-        self.assertIn("Attempt succeeded at", publish.call_args.args[0]["log"])
-
-    @mock.patch.object(BatchUpgradeProgressPublisher, "update_batch_status")
-    @mock.patch.object(BatchUpgradeProgressPublisher, "publish_operation_progress")
-    @mock.patch.object(UpgradeProgressPublisher, "publish_operation_update")
-    def test_attempt_timestamp_sent_after_commit(
-        self, publish, batch_progress, batch_status
-    ):
-        device_fw = self._create_device_firmware()
-        batch = self._create_batch_upgrade_operation(build=device_fw.image.build)
-        for commit in (True, False):
-            with self.subTest(commit=commit):
-                op = self._create_upgrade_operation(
-                    device_fw=device_fw, status="in-progress", batch=batch
-                )
-                publish.reset_mock()
-                batch_progress.reset_mock()
-                batch_status.reset_mock()
-                with transaction.atomic():
-                    op.log_attempt(start=True)
-                    publish.assert_not_called()
-                    if not commit:
-                        transaction.set_rollback(True)
-                op.refresh_from_db()
-                if commit:
-                    publish.assert_called_once()
-                    self.assertIn(
-                        "Attempt started at", publish.call_args.args[0]["log"]
-                    )
-                else:
-                    publish.assert_not_called()
-                    self.assertNotIn("Attempt started at", op.log)
-                batch_progress.assert_not_called()
-                batch_status.assert_not_called()
-                op.delete()
-
-    @mock.patch("django.db.backends.base.base.logger.error")
-    @mock.patch.object(tasks.upgrade_firmware, "retry", side_effect=Retry())
-    @mock.patch.object(
-        UpgradeOperation, "upgrade", side_effect=RecoverableFailure("offline")
-    )
-    @mock.patch.object(
-        UpgradeOperation,
-        "_emit_log_updated",
-        side_effect=RedisConnectionError("redis unavailable"),
-    )
-    def test_notification_exception_preserves_retry(
-        self, notify, mocked_upgrade, retry, logged
-    ):
-        op = self._create_upgrade_operation(status="in-progress")
-        with self.assertRaises(Retry):
-            tasks.upgrade_firmware.run(op.pk)
-        self.assertEqual(notify.call_count, 2)
-        self.assertEqual(logged.call_count, 2)
-        retry.assert_called_once()

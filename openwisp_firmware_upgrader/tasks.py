@@ -4,7 +4,6 @@ import swapper
 from celery import shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import DatabaseError
 from django.utils.translation import gettext_lazy as _
 
 from openwisp_utils.tasks import OpenwispCeleryTask
@@ -35,14 +34,10 @@ def upgrade_firmware(self, operation_id):
             f"The UpgradeOperation object with id {operation_id} has been deleted"
         )
         return
-    started = False
     try:
         recoverable = self.request.retries < self.max_retries
         # re-read so a cancellation issued after dispatch is seen by upgrade()
         operation.refresh_from_db()
-        started = operation.log_attempt(start=True)
-        if not started:
-            return
         operation.upgrade(recoverable=recoverable)
     except ObjectDoesNotExist:
         logger.warning(
@@ -58,21 +53,10 @@ def upgrade_firmware(self, operation_id):
             # The conditional UPDATE changes the row, not this Python instance.
             # Therefore, we explicitly set the operation.status again.
             operation.status = "failed"
-            operation.log_line(
+            operation.log_attempt_end(
                 _("Operation timed out."), update_fields=["status", "log", "modified"]
             )
         logger.warning("SoftTimeLimitExceeded raised in upgrade_firmware task")
-    finally:
-        if started:
-            try:
-                operation.log_attempt()
-            except ObjectDoesNotExist:
-                pass
-            except DatabaseError:
-                logger.exception(
-                    "Could not log the end of the attempt for UpgradeOperation %s",
-                    operation_id,
-                )
 
 
 @shared_task(bind=True, soft_time_limit=app_settings.TASK_TIMEOUT)

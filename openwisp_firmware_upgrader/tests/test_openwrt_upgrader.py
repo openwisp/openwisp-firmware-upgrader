@@ -1,5 +1,6 @@
 import io
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from time import sleep
 from unittest.mock import patch
@@ -16,13 +17,16 @@ from openwisp_controller.connection.connectors.openwrt.ssh import (
 )
 from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
 from openwisp_controller.connection.tests.utils import SshServer
+from openwisp_utils.tests import catch_signal
 
 from ..exceptions import UpgradeCancelled
+from ..signals import firmware_upgrader_log_updated
 from ..swapper import load_model, swapper_load_model
 from ..tasks import upgrade_firmware
 from ..upgraders.openwrt import OpenWrt
 from ..utils import UpgradeProgress
-from .base import TestUpgraderMixin, spy_mock
+from ..websockets import UpgradeProgressPublisher
+from .base import TestUpgraderMixin, spy_mock, time_travel
 
 DeviceFirmware = load_model("DeviceFirmware")
 DeviceConnection = swapper_load_model("connection", "DeviceConnection")
@@ -352,6 +356,10 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(exec_command.call_count, 9)
         self.assertEqual(putfo.call_count, 1)
         self.assertEqual(is_alive.call_count, 1)
+        self.assertRegex(
+            upgrade_op.log,
+            r"Upgrade completed successfully\.\nAttempt succeeded at .* UTC\.$",
+        )
         lines = [
             "Image checksum file found",
             "Checksum different, proceeding",
@@ -359,7 +367,6 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
             "Upgrade operation in progress",
             "Trying to reconnect to device at 127.0.0.1 (attempt n.1)",
             "Connected! Writing checksum",
-            "Upgrade completed successfully",
         ]
         for line in lines:
             self.assertIn(line, upgrade_op.log)
@@ -400,22 +407,33 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
 
     @patch("scp.SCPClient.putfo")
     @patch.object(OpenWrt, "exec_command", side_effect=mocked_exec_upgrade_success)
-    @patch(
-        "openwisp_firmware_upgrader.upgraders.openwrt.sleep",
-        side_effect=SoftTimeLimitExceeded(),
-    )
+    @timezone.override("Asia/Tokyo")  # Catch accidental use of local time (UTC+9).
+    @patch("openwisp_firmware_upgrader.upgraders.openwrt.sleep")
     @patch("openwisp_firmware_upgrader.tasks.logger.warning")
-    def test_timeout_after_flashing(self, mocked_warning, *args):
-        device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
+    def test_timeout_after_flashing(self, mocked_warning, mocked_sleep, *args):
+        start = datetime(2026, 12, 30, 14, 25, tzinfo=UTC)
+
+        def timeout(seconds):
+            timezone.now.return_value = start + timedelta(minutes=7)
+            raise SoftTimeLimitExceeded()
+
+        mocked_sleep.side_effect = timeout
+        with time_travel(start), catch_signal(firmware_upgrader_log_updated) as handler:
+            device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
         self.assertEqual(upgrade_op.status, "failed")
         self.assertEqual(upgrade_op.progress, UpgradeProgress.REFLASHING)
         self.assertIn("SSH connection closed, will wait", upgrade_op.log)
-        self.assertIn(
+        message = (
             "Operation timed out before the upgrade could be verified. "
             "The firmware may have been flashed, check the device to "
-            "confirm the outcome.",
-            upgrade_op.log,
+            "confirm the outcome."
         )
+        lines = upgrade_op.log.splitlines()
+        self.assertEqual(lines[0], "Attempt started at 2026-12-30 14:25:00 UTC.")
+        self.assertEqual(
+            lines[-2:], [message, "Attempt ended at 2026-12-30 14:32:00 UTC."]
+        )
+        self.assertEqual(handler.call_args.kwargs["line"], message)
         self.assertNotIn("SoftTimeLimitExceeded", upgrade_op.log)
         self.assertIsNone(upgrade_op.claimed_at)
         self.assertFalse(device_fw.installed)
@@ -430,7 +448,9 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
         self.assertEqual(upgrade_op.status, "failed")
         self.assertEqual(upgrade_op.progress, UpgradeProgress.DEVICE_VERIFIED)
-        self.assertIn("\nOperation timed out.", upgrade_op.log)
+        self.assertRegex(
+            upgrade_op.log, r"\nOperation timed out\.\nAttempt ended at .* UTC\.$"
+        )
         self.assertNotIn("SoftTimeLimitExceeded", upgrade_op.log)
         self.assertFalse(device_fw.installed)
         mocked_warning.assert_called_once_with(
@@ -447,7 +467,10 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         "get_working_connection",
         side_effect=NoWorkingDeviceConnectionError(connection=DeviceConnection()),
     )
-    def test_connection_failure(self, get_working_connection, exec_command, putfo):
+    @patch.object(UpgradeProgressPublisher, "publish_operation_update")
+    def test_connection_failure(
+        self, publish, get_working_connection, exec_command, putfo
+    ):
         (
             device_fw,
             device_conn,
@@ -455,9 +478,15 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
             output,
             task_signature,
         ) = self._trigger_upgrade(exception=Retry)
+        publish.assert_called_once()
+        self.assertEqual(publish.call_args.args[0]["log"], upgrade_op.log)
+        self.assertRegex(upgrade_op.log, r"retried soon\.\nAttempt ended at .* UTC\.$")
         # retry once for testing purposes
         task_signature.replace().delay()
         upgrade_op.refresh_from_db()
+        self.assertEqual(upgrade_op.log.count("Attempt started at"), 2)
+        self.assertEqual(upgrade_op.log.count("Attempt ended at"), 2)
+        self.assertEqual(publish.call_args.args[0]["log"], upgrade_op.log)
         self.assertFalse(device_conn.is_working)
         self.assertEqual(exec_command.call_count, 0)
         self.assertEqual(putfo.call_count, 0)
