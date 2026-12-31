@@ -239,7 +239,7 @@ class AbstractBuild(TimeStampedEditableModel):
         if scheduled_at:
             return batch
         transaction.on_commit(
-            partial(batch_upgrade_operation.delay, batch.pk, firmwareless)
+            lambda: batch_upgrade_operation.delay(batch.pk, firmwareless)
         )
         return batch
 
@@ -423,7 +423,7 @@ class AbstractFirmwareImage(TimeStampedEditableModel):
                 files_to_delete.append(image.file.name)
         if files_to_delete:
             # Schedule file deletion after transaction is committed
-            transaction.on_commit(partial(delete_firmware_files.delay, files_to_delete))
+            transaction.on_commit(lambda: delete_firmware_files.delay(files_to_delete))
 
 
 class AbstractDeviceFirmware(TimeStampedEditableModel):
@@ -1069,6 +1069,8 @@ class AbstractBatchUpgradeOperation(
                     pending_count,
                 ) % {"count": pending_count, "batch": batch}
                 transaction.on_commit(
+                    # Use partial() to bind this batch and message now, even if
+                    # an outer transaction delays the callback past the loop.
                     partial(
                         notify.send,
                         sender=batch,
@@ -1180,8 +1182,7 @@ class AbstractBatchUpgradeOperation(
             "be upgraded with the target build."
         ) % {"batch": self}
         transaction.on_commit(
-            partial(
-                notify.send,
+            lambda: notify.send(
                 sender=self,
                 type="generic_message",
                 target=self,
@@ -1392,8 +1393,7 @@ class AbstractBatchUpgradeOperation(
             "status": instance.get_status_display(),
         }
         transaction.on_commit(
-            partial(
-                notify.send,
+            lambda: notify.send(
                 sender=instance,
                 type="generic_message",
                 target=instance,
@@ -1577,8 +1577,7 @@ class AbstractBatchUpgradeOperation(
             "batch": self
         }
         transaction.on_commit(
-            partial(
-                notify.send,
+            lambda: notify.send(
                 sender=self,
                 type="generic_message",
                 target=self,
@@ -1597,8 +1596,7 @@ class AbstractBatchUpgradeOperation(
                 "devices remained at the scheduled time."
             ) % {"batch": self}
         transaction.on_commit(
-            partial(
-                notify.send,
+            lambda: notify.send(
                 sender=self,
                 type="generic_message",
                 target=self,
