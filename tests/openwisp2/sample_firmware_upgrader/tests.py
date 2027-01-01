@@ -17,6 +17,9 @@ from openwisp_firmware_upgrader.tests.test_api import (
     TestCategoryViews as BaseTestCategoryViews,
 )
 from openwisp_firmware_upgrader.tests.test_api import (
+    TestDeviceFirmwareImageViews as BaseTestDeviceFirmwareImageViews,
+)
+from openwisp_firmware_upgrader.tests.test_api import (
     TestFirmwareImageViews as BaseTestFirmwareImageViews,
 )
 from openwisp_firmware_upgrader.tests.test_api import (
@@ -277,6 +280,10 @@ class TestCustomApiViews(SimpleTestCase):
                 )
 
 
+class TestDeviceFirmwareImageViews(BaseTestDeviceFirmwareImageViews):
+    pass
+
+
 # this is necessary to avoid excuting the base test suites
 del BaseTestModels
 del BaseTestAdmin
@@ -288,6 +295,7 @@ del BaseTestDeviceAdmin
 del BaseTestTasks
 del BaseTestBuildViews
 del BaseTestCategoryViews
+del BaseTestDeviceFirmwareImageViews
 del BaseTestBatchUpgradeOperationViews
 del BaseTestFirmwareImageViews
 del BaseTestOrgAPIMixin

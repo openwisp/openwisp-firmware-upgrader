@@ -23,6 +23,7 @@ from openwisp_controller.config.tests.test_admin import TestAdmin as TestConfigA
 from openwisp_controller.connection import settings as conn_settings
 from openwisp_firmware_upgrader.admin import (
     BatchUpgradeConfirmationForm,
+    BatchUpgradeOperationAdmin,
     BuildAdmin,
     DeviceAdmin,
     DeviceFirmwareForm,
@@ -445,7 +446,12 @@ class TestAdmin(BaseTestAdmin, TestCase):
         url = reverse(f"admin:{self.app_label}_batchupgradeoperation_changelist")
         r = self.client.get(url)
         self.assertContains(r, f"({settings.TIME_ZONE})")
-        self.assertContains(r, "field-firmwareless")
+        self.assertContains(r, 'class="ow-browser-datetime"')
+        self.assertContains(r, "field-created_display")
+        self.assertContains(r, "field-group")
+        self.assertContains(r, "field-location")
+        self.assertNotContains(r, "field-firmwareless")
+        self.assertNotContains(r, "field-modified")
         self.assertContains(r, "field-scheduled_at_display")
         r = self.client.get(url, {"status__exact": "scheduled"})
         self.assertContains(r, str(scheduled.pk))
@@ -463,6 +469,11 @@ class TestAdmin(BaseTestAdmin, TestCase):
         )
         r = self.client.get(url)
         self.assertContains(r, localize(localtime(due)))
+        with mock.patch(
+            "openwisp_firmware_upgrader.admin.get_language", return_value="it"
+        ):
+            r = self.client.get(url)
+        self.assertContains(r, 'window.djangoLocale = "it";')
 
     def test_batch_action_buttons(self):
         self._login()
@@ -2046,7 +2057,10 @@ class TestAdmin(BaseTestAdmin, TestCase):
         )
 
         def _get_org_option(org):
-            return f'<a title="{org.name}" href="?organization={org.id}">{org.name}</a>'
+            return (
+                f'<a title="{org.name}" '
+                f'href="?organization={org.id}#upgrade-operations">{org.name}</a>'
+            )
 
         org1_option = _get_org_option(org1)
         org2_option = _get_org_option(org2)
@@ -2127,7 +2141,8 @@ class TestAdmin(BaseTestAdmin, TestCase):
             self.assertContains(
                 response,
                 (
-                    '<a class="selected" title="in progress" href="?status=in-progress">'
+                    '<a class="selected" title="in progress" '
+                    'href="?status=in-progress#upgrade-operations">'
                     "in progress</a>"
                 ),
                 html=True,
@@ -2141,12 +2156,36 @@ class TestAdmin(BaseTestAdmin, TestCase):
             response = self.client.get(url + "?q=testsearch&status=idle")
             self.assertEqual(response.status_code, 200)
             content = response.content.decode()
-            self.assertIn('href="?q=testsearch"', content)
+            self.assertIn('href="?q=testsearch#upgrade-operations"', content)
             self.assertContains(
                 response,
-                '<a title="All" href="?q=testsearch">All</a>',
+                '<a title="All" href="?q=testsearch#upgrade-operations">All</a>',
                 html=True,
             )
+            self.assertContains(
+                response,
+                '<a class="filter-clear-link" '
+                f'href="{url}?q=testsearch#upgrade-operations">'
+                "&#10006; Clear all filters</a>",
+                html=True,
+            )
+
+        with self.subTest("Pagination links keep the other GET params"):
+            for device, image in [("d1", "image2a"), ("d2", "image2b")]:
+                UpgradeOperation.objects.create(
+                    device=env[device], image=env[image], batch=batch, status="success"
+                )
+            with mock.patch.object(
+                BatchUpgradeOperationAdmin, "device_upgrades_per_page", 1
+            ):
+                response = self.client.get(url, {"q": "device", "page": 1})
+                self.assertContains(
+                    response, 'href="?q=device&amp;page=2#upgrade-operations"'
+                )
+                response = self.client.get(url, {"q": "device", "page": 2})
+                self.assertContains(
+                    response, 'href="?q=device&amp;page=1#upgrade-operations"'
+                )
 
     def _get_device_upgrade_operation_delete_params(
         self, device, device_conn, device_fw, operation
@@ -3081,6 +3120,86 @@ class TestAdmin(BaseTestAdmin, TestCase):
         self.assertEqual(batch.is_persistent, True)
         self.assertEqual(batch.firmwareless, True)
 
+    def test_device_firmware_inline_requires_firmware_and_upgrade_permissions(self):
+        env = self._create_upgrade_env(device_firmware=False)
+        device = env["d1"]
+        connection = device.deviceconnection_set.first()
+        operator = self._create_operator(organizations=[device.organization])
+        # This test checks that an Operator cannot start an upgrade even with
+        # permission to edit the device and add or change its firmware. Operators
+        # do not have those permissions by default, so grant them here.
+        change_device = Permission.objects.get(
+            content_type__app_label=Device._meta.app_label,
+            codename=f"change_{Device._meta.model_name}",
+        )
+        firmware_permissions = list(
+            Permission.objects.filter(
+                content_type__app_label=DeviceFirmware._meta.app_label,
+                codename__in=(
+                    f"add_{DeviceFirmware._meta.model_name}",
+                    f"change_{DeviceFirmware._meta.model_name}",
+                ),
+            )
+        )
+        upgrade_add = Permission.objects.get(
+            content_type__app_label=UpgradeOperation._meta.app_label,
+            codename=f"add_{UpgradeOperation._meta.model_name}",
+        )
+        operator.user_permissions.add(change_device, *firmware_permissions)
+        self.client.force_login(operator)
+        url = reverse(f"admin:{self.config_app_label}_device_change", args=[device.pk])
+
+        with self.subTest("Firmware creation is blocked"):
+            payload = self._get_device_params(device, connection, env["image1a"])
+            self.client.post(url, payload)
+            self.assertFalse(DeviceFirmware.objects.filter(device=device).exists())
+            self.assertFalse(UpgradeOperation.objects.exists())
+
+        with self.subTest("The parent device can still be edited"):
+            payload.update({"devicefirmware-TOTAL_FORMS": 0, "name": "renamed-device"})
+            response = self.client.post(url, payload)
+            self.assertEqual(
+                response.status_code,
+                302,
+                response.context["errors"] if response.context else None,
+            )
+            device.refresh_from_db()
+            self.assertEqual(device.name, "renamed-device")
+
+        firmware = self._create_device_firmware(
+            device=device, image=env["image1a"], device_connection=False, installed=True
+        )
+        payload = self._get_device_params(
+            device, connection, env["image2a"], device_fw=firmware
+        )
+
+        required = [*firmware_permissions, upgrade_add]
+        for missing in required:
+            with self.subTest(missing=missing.codename):
+                operator.user_permissions.set(
+                    [change_device, *(perm for perm in required if perm != missing)]
+                )
+                response = self.client.get(url)
+                firmware_inline = next(
+                    inline
+                    for inline in response.context["inline_admin_formsets"]
+                    if inline.opts.model is DeviceFirmware
+                )
+                self.assertFalse(firmware_inline.has_add_permission)
+                self.assertFalse(firmware_inline.has_change_permission)
+                self.client.post(url, payload)
+                firmware.refresh_from_db()
+                self.assertEqual(firmware.image, env["image1a"])
+                self.assertFalse(UpgradeOperation.objects.exists())
+
+        with self.subTest("All three permissions allow changing the image"):
+            operator.user_permissions.set([change_device, *required])
+            response = self.client.post(url, payload)
+            self.assertEqual(response.status_code, 302)
+            firmware.refresh_from_db()
+            self.assertEqual(firmware.image, env["image2a"])
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
 
 class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
     _mock_upgrade = "openwisp_firmware_upgrader.upgraders.openwrt.OpenWrt.upgrade"
@@ -3136,6 +3255,22 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                     content_type__app_label=Build._meta.app_label,
                     codename=f"view_{Build._meta.model_name}",
                 ),
+            )
+
+            with self.subTest(
+                "Batch add permission alone cannot launch a mass upgrade"
+            ):
+                response = self.client.get(self.build_list_url)
+                self.assertNotContains(response, '<option value="upgrade_selected">')
+                response = self.client.post(self.build_list_url, payload, follow=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(BatchUpgradeOperation.objects.count(), 0)
+
+            operator.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label=UpgradeOperation._meta.app_label,
+                    codename=f"add_{UpgradeOperation._meta.model_name}",
+                )
             )
 
             with self.subTest("Batch creation does not require Build management"):
@@ -3835,13 +3970,14 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 # Organization 'All' should keep status
                 self.assertContains(
                     response,
-                    '<a title="All" href="?status=success">All</a>',
+                    '<a title="All" href="?status=success#upgrade-operations">All</a>',
                     html=True,
                 )
                 # Status 'All' should keep organization
                 self.assertContains(
                     response,
-                    f'<a title="All" href="?organization={org1.id}">All</a>',
+                    f'<a title="All" href="?organization={org1.id}#upgrade-operations">'
+                    "All</a>",
                     html=True,
                 )
 
@@ -3869,7 +4005,7 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 self.assertContains(response, "unique-test-device")
                 self.assertContains(
                     response,
-                    '<a title="All" href="?q=unique-test">All</a>',
+                    '<a title="All" href="?q=unique-test#upgrade-operations">All</a>',
                     html=True,
                 )
 

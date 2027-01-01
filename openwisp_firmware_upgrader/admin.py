@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 
 import reversion
 import swapper
@@ -19,7 +19,7 @@ from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.templatetags.static import static
 from django.urls import path, resolve, reverse
-from django.utils.formats import localize
+from django.utils.formats import date_format, get_format, localize
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 from django.utils.timezone import get_current_timezone_name, localtime
@@ -46,6 +46,7 @@ from .filters import (
     GroupFilter,
     LocationFilter,
 )
+from .permissions import upgrade_permissions
 from .swapper import load_model
 from .utils import get_upgrader_schema_for_device, reinterpret_in_timezone
 from .widgets import (
@@ -884,8 +885,7 @@ class BuildAdmin(BaseAdmin):
         )
 
     def has_batch_upgrade_permission(self, request):
-        opts = BatchUpgradeOperation._meta
-        return request.user.has_perm(f"{opts.app_label}.add_{opts.model_name}")
+        return request.user.has_perms(upgrade_permissions(batch=True))
 
 
 class UpgradeOperationForm(forms.ModelForm):
@@ -1111,12 +1111,12 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     list_display = [
         "build",
         "organization",
+        "group",
+        "location",
         "status",
         "scheduled_at_display",
         "is_persistent",
-        "firmwareless",
-        "created",
-        "modified",
+        "created_display",
     ]
     list_filter = [
         BuildCategoryOrganizationFilter,
@@ -1146,8 +1146,8 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "aborted_rate",
         "cancelled_rate",
         "readonly_upgrade_options",
-        "created",
-        "modified",
+        "created_display",
+        "modified_display",
     ]
     autocomplete_fields = ["build", "group", "location"]
     readonly_fields = [
@@ -1160,11 +1160,19 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
         "aborted_rate",
         "cancelled_rate",
         "readonly_upgrade_options",
+        "created_display",
+        "modified_display",
     ]
     change_form_template = (
         "admin/firmware_upgrader/batch_upgrade_operation_change_form.html"
     )
+    change_list_template = (
+        "admin/firmware_upgrader/batch_upgrade_operation_change_list.html"
+    )
     device_upgrades_per_page = 20
+
+    class Media:
+        js = ["firmware-upgrader/js/schedule-utils.js"]
 
     def get_upgrade_operations(self, request, obj):
         qs = obj.upgradeoperation_set.select_related("device", "image")
@@ -1175,6 +1183,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     def changelist_view(self, request, extra_context=None):
         extra_context = extra_context or {}
         extra_context["title"] = _("Mass upgrade operations")
+        extra_context["batch_datetime_format"] = self._get_datetime_format()
         return super().changelist_view(request, extra_context)
 
     def _build_filter_specs(self, request, obj, current_status, current_org):
@@ -1200,7 +1209,7 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
             if value:
                 q[param_name] = value
             qs = q.urlencode()
-            query_string = f"?{qs}"
+            query_string = f"?{qs}#upgrade-operations"
             return {
                 "display": display,
                 "selected": current_value == value,
@@ -1364,6 +1373,8 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         extra_context = extra_context or {}
+        extra_context["django_locale"] = get_language()
+        extra_context["batch_datetime_format"] = self._get_datetime_format()
         obj = self.get_object(request, object_id)
         if obj:
             upgrades_qs = self.get_upgrade_operations(request, obj)
@@ -1406,6 +1417,15 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
             extra_context.update(self._get_batch_action_context(request, obj))
         return super().change_view(request, object_id, extra_context=extra_context)
 
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if not obj:
+            return fields
+        empty = {
+            name for name in ("group", "location") if not getattr(obj, f"{name}_id")
+        }
+        return [field for field in fields if field not in empty]
+
     def get_readonly_fields(self, request, obj=None):
         fields = super().get_readonly_fields(request, obj)
         return fields + self.__class__.readonly_fields
@@ -1433,18 +1453,61 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     def scheduled_at_display(self, obj):
         if not obj.scheduled_at:
             return _("N/A")
-        local = localtime(obj.scheduled_at)
+        return self.__get_browser_datetime(obj.scheduled_at, show_timezone=True)
+
+    @admin.display(description=_("created"), ordering="created")
+    def created_display(self, obj):
+        return self.__get_browser_datetime(obj.created)
+
+    @admin.display(description=_("modified"), ordering="modified")
+    def modified_display(self, obj):
+        return self.__get_browser_datetime(obj.modified)
+
+    def __get_browser_datetime(self, value, show_timezone=False):
+        local = localtime(value)
+        if show_timezone:
+            return format_html(
+                '<time class="ow-browser-datetime" datetime="{}" data-show-timezone>'
+                "{} ({})</time>",
+                value.isoformat(),
+                localize(local),
+                local.tzinfo,
+            )
         return format_html(
-            '<span class="ow-scheduled-at" data-scheduled-utc="{}">{} ({})</span>',
-            obj.scheduled_at.isoformat(),
+            '<time class="ow-browser-datetime" datetime="{}">{}</time>',
+            value.isoformat(),
             localize(local),
-            local.tzinfo,
         )
 
     def __get_rate(self, value):
         if value:
             return f"{value}%"
         return _("N/A")
+
+    @staticmethod
+    def _get_datetime_format():
+        # Controller's batch commands use Django's DATETIME_FORMAT. Pass its
+        # pattern and translated names to the browser so mass upgrades can
+        # match it while still showing the operator's local clock time.
+        return {
+            "pattern": get_format("DATETIME_FORMAT"),
+            "months": {
+                token: [
+                    date_format(date(2000, month, 1), token) for month in range(1, 13)
+                ]
+                for token in "bEFMN"
+            },
+            "weekdays": {
+                token: [date_format(date(2000, 1, day), token) for day in range(2, 9)]
+                for token in "Dl"
+            },
+            "am": _("a.m."),
+            "pm": _("p.m."),
+            "AM": _("AM"),
+            "PM": _("PM"),
+            "midnight": _("midnight"),
+            "noon": _("noon"),
+        }
 
     completed.short_description = _("completed")
     success_rate.short_description = _("success rate")
@@ -1587,6 +1650,27 @@ class DeviceFirmwareInline(
 
     def _get_conditional_queryset(self, request, obj, select_related=False):
         return bool(obj)
+
+    def _can_upgrade(self, request, obj):
+        """Check whether the user can start an upgrade from the firmware inline.
+
+        Adding or changing the firmware can start an upgrade, so both
+        actions use the same permission check.
+        """
+        # Changing DeviceFirmware can start an upgrade. We use the permission
+        # to add UpgradeOperation objects to decide who can launch upgrades.
+        # DeviceFirmware change permission alone must not allow users to bypass it.
+        return (
+            super().has_add_permission(request, obj)
+            and super().has_change_permission(request, obj)
+            and request.user.has_perms(upgrade_permissions())
+        )
+
+    def has_add_permission(self, request, obj=None):
+        return self._can_upgrade(request, obj)
+
+    def has_change_permission(self, request, obj=None):
+        return self._can_upgrade(request, obj)
 
     def get_formset(self, request, obj=None, **kwargs):
         formset = super().get_formset(request, obj=obj, **kwargs)

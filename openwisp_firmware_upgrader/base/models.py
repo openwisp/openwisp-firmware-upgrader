@@ -1,12 +1,13 @@
 import logging
 import random
-from datetime import timedelta
+from datetime import UTC, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
 
 import jsonschema
 import swapper
+from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.core.exceptions import NON_FIELD_ERRORS, ObjectDoesNotExist, ValidationError
 from django.core.validators import MaxValueValidator
@@ -39,6 +40,7 @@ from ..exceptions import (
     UpgradeCancelled,
     UpgradeNotNeeded,
 )
+from ..permissions import upgrade_permissions
 from ..signals import firmware_upgrader_log_updated
 from ..swapper import get_model_name, load_model
 from ..tasks import (
@@ -85,6 +87,16 @@ _KNOWN_DISTROS = frozenset(
 
 def lock_category(category_id):
     load_model("Category").objects.select_for_update().filter(pk=category_id).first()
+
+
+def _notify_after_commit(**kwargs):
+    """
+    Send a notification after the transaction commits.
+
+    Each callback keeps the arguments it was given. If sending fails, Django
+    logs the error and continues with other work without retrying the send.
+    """
+    transaction.on_commit(lambda: notify.send(**kwargs), robust=True)
 
 
 class UpgradeOptionsMixin(models.Model):
@@ -297,7 +309,7 @@ class AbstractBuild(TimeStampedEditableModel):
         if scheduled_at:
             return batch
         transaction.on_commit(
-            partial(batch_upgrade_operation.delay, batch.pk, firmwareless)
+            lambda: batch_upgrade_operation.delay(batch.pk, firmwareless)
         )
         return batch
 
@@ -1000,9 +1012,8 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
         # `DeviceFirmwareForm` sets the flag when it sees credentials in the
         # submitted data.
         skip_connection_check = getattr(self, "_skip_connection_check", False)
-        will_start_upgrade = self.image_has_changed or not self.installed
         if (
-            will_start_upgrade
+            self.needs_upgrade()
             and not skip_connection_check
             and self.device.deviceconnection_set.count() < 1
         ):
@@ -1016,7 +1027,21 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
 
     @property
     def image_has_changed(self):
-        return self._state.adding or self.image_id != self._old_image.id
+        return self._image_has_changed(self.image_id)
+
+    def _image_has_changed(self, image_id):
+        return self._state.adding or image_id != self._old_image.id
+
+    def needs_upgrade(self, image_id=None):
+        """Predict whether saving firmware with the given image starts an upgrade.
+
+        An uninstalled image is retried even when its ID stays the same.
+        """
+        if not self.installed:
+            return True
+        if image_id is None or image_id == self.image_id:
+            return self.image_has_changed
+        return self._image_has_changed(image_id)
 
     def save(
         self,
@@ -1027,9 +1052,13 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
         *args,
         **kwargs,
     ):
-        # if firwmare image has changed launch upgrade
-        # upgrade won't be launched the first time
-        if upgrade and (self.image_has_changed or not self.installed):
+        """Save the firmware assignment and start an upgrade if needed.
+
+        The first save can start an upgrade. To record firmware already
+        installed on a device, ``create_for_device()`` saves with
+        ``upgrade=False``.
+        """
+        if upgrade and self.needs_upgrade():
             self.installed = False
             super().save(*args, **kwargs)
             self.create_upgrade_operation(
@@ -1608,15 +1637,12 @@ class AbstractBatchUpgradeOperation(
                     "%(count)d devices are still pending in mass upgrade %(batch)s.",
                     pending_count,
                 ) % {"count": pending_count, "batch": batch}
-                transaction.on_commit(
-                    partial(
-                        notify.send,
-                        sender=batch,
-                        type="generic_message",
-                        target=batch,
-                        message=escape_notification_message(description),
-                        target_url_suffix="?status=pending",
-                    )
+                _notify_after_commit(
+                    sender=batch,
+                    type="generic_message",
+                    target=batch,
+                    message=escape_notification_message(description),
+                    target_url_suffix="?status=pending",
                 )
 
     @staticmethod
@@ -1734,14 +1760,11 @@ class AbstractBatchUpgradeOperation(
             "Mass upgrade %(batch)s failed to start: no selected device could "
             "be upgraded with the target build."
         ) % {"batch": self}
-        transaction.on_commit(
-            partial(
-                notify.send,
-                sender=self,
-                type="generic_message",
-                target=self,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=self,
+            type="generic_message",
+            target=self,
+            message=escape_notification_message(description),
         )
 
     @cached_property
@@ -1949,14 +1972,11 @@ class AbstractBatchUpgradeOperation(
             "batch": instance,
             "status": instance.get_status_display(),
         }
-        transaction.on_commit(
-            partial(
-                notify.send,
-                sender=instance,
-                type="generic_message",
-                target=instance,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=instance,
+            type="generic_message",
+            target=instance,
+            message=escape_notification_message(description),
         )
         instance._previous_status = instance.status
 
@@ -2134,14 +2154,11 @@ class AbstractBatchUpgradeOperation(
         description = _("Scheduled mass upgrade %(batch)s has started.") % {
             "batch": self
         }
-        transaction.on_commit(
-            partial(
-                notify.send,
-                sender=self,
-                type="generic_message",
-                target=self,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=self,
+            type="generic_message",
+            target=self,
+            message=escape_notification_message(description),
         )
 
     def _scheduled_validation_failed(self, reason=None):
@@ -2154,14 +2171,11 @@ class AbstractBatchUpgradeOperation(
                 "Scheduled mass upgrade %(batch)s was not started: no eligible "
                 "devices remained at the scheduled time."
             ) % {"batch": self}
-        transaction.on_commit(
-            partial(
-                notify.send,
-                sender=self,
-                type="generic_message",
-                target=self,
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=self,
+            type="generic_message",
+            target=self,
+            message=escape_notification_message(description),
         )
 
     def _initiator_can_launch(self):
@@ -2180,9 +2194,9 @@ class AbstractBatchUpgradeOperation(
         # Active superusers can launch upgrades across all organizations.
         if user.is_superuser:
             return True
-        # Organization membership alone does not grant permission to start
-        # mass upgrades; the user must also have the model permission.
-        if not user.has_perm(f"{self._meta.app_label}.add_{self._meta.model_name}"):
+        # Managing the organization does not grant permission to start a mass
+        # upgrade. The user must be able to add both batch and single operations.
+        if not user.has_perms(upgrade_permissions(batch=True)):
             return False
         # Organization-owned builds require continued access to their organization.
         managed_org_ids = [str(org_id) for org_id in user.organizations_managed]
@@ -2361,6 +2375,34 @@ class AbstractUpgradeOperation(
             sender=self.__class__, instance=self, line=line
         )
 
+    def _log_timestamp(self, start=False):
+        """
+        Append the UTC time to the log. The caller saves it with the next
+        update so the timestamp does not trigger a separate notification.
+        """
+        timestamp = timezone.now().astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        if start:
+            message = _("Attempt started at %(time)s.")
+        elif self.status == "success":
+            message = _("Attempt succeeded at %(time)s.")
+        elif self.status == "cancelled":
+            # Users can also cancel between attempts while waiting for a retry.
+            message = _("Operation ended at %(time)s.")
+        else:
+            message = _("Attempt ended at %(time)s.")
+        self.log_line(message % {"time": timestamp}, save=False)
+
+    def log_attempt_end(self, line, update_fields=None):
+        """
+        Record why the attempt stopped and when it ended in one save.
+        Immediate retries, pre-flash timeouts and cancellations each save
+        their own message here because they skip the usual result save.
+        """
+        self.log_line(line, save=False)
+        self._log_timestamp()
+        self.save(update_fields=update_fields)
+        self._emit_log_updated(line)
+
     def update_progress(self, progress, save=True):
         """Update progress with validation."""
         if not isinstance(progress, (int, float)):
@@ -2418,7 +2460,7 @@ class AbstractUpgradeOperation(
             # 2. get any log ling which may have been written
             #    concurrently in background workers, so we avoid overwriting
             self.refresh_from_db()
-            self.log_line(_("Upgrade operation has been cancelled by user"))
+            self.log_attempt_end(_("Upgrade operation has been cancelled by user"))
 
     def _calculate_next_retry(self):
         options = app_settings.PERSISTENT_RETRY_OPTIONS
@@ -2552,15 +2594,12 @@ class AbstractUpgradeOperation(
         description = _("Persistent upgrade for device %(device)s failed.") % {
             "device": instance.device
         }
-        transaction.on_commit(
-            partial(
-                notify.send,
-                sender=instance,
-                type="generic_message",
-                target=instance.device,
-                target_url_suffix="#upgradeoperation_set-group",
-                message=escape_notification_message(description),
-            )
+        _notify_after_commit(
+            sender=instance,
+            type="generic_message",
+            target=instance.device,
+            target_url_suffix="#upgradeoperation_set-group",
+            message=escape_notification_message(description),
         )
         instance._previous_status = instance.status
 
@@ -2571,7 +2610,7 @@ class AbstractUpgradeOperation(
                 _("Detected a recoverable failure: %(cause)s.\n") % {"cause": cause},
                 save=False,
             )
-            self.log_line(
+            self.log_attempt_end(
                 _("The upgrade operation will be retried soon."),
                 update_fields=["log"],
             )
@@ -2609,6 +2648,11 @@ class AbstractUpgradeOperation(
                     .objects.select_for_update()
                     .get(pk=self.batch_id)
                 )
+            # Skip trailing newlines and get the last message before appending
+            # the time. Otherwise the log signal would send only the timestamp
+            # and subscribers would miss messages such as the timeout warning.
+            result_line = (self.log or "").rstrip("\n").rsplit("\n", 1)[-1]
+            self._log_timestamp()
             claimed = self._meta.model.objects.filter(
                 pk=self.pk, status="in-progress"
             ).update(
@@ -2624,8 +2668,7 @@ class AbstractUpgradeOperation(
                 self.refresh_from_db()
                 return False
             if installed:
-                # Commit installation metadata with the result, before a failing
-                # completion notification can interrupt the caller after commit.
+                # Save the installation metadata in the same transaction as the result.
                 self.device.devicefirmware.installed = True
                 self.device.devicefirmware.save(upgrade=False)
             self.claimed_at = None
@@ -2640,13 +2683,14 @@ class AbstractUpgradeOperation(
                     "modified",
                 ]
             )
-            self._emit_log_updated((self.log or "").rstrip("\n").rsplit("\n", 1)[-1])
+            self._emit_log_updated(result_line)
             return True
 
     def upgrade(self, recoverable=True):
         # Do not run if operation is not in-progress (eg: cancelled, aborted, success, failed)
         if self.status != "in-progress":
             return
+        self._log_timestamp(start=True)
         if self.claimed_at is not None:
             now = timezone.now()
             self._meta.model.objects.filter(pk=self.pk, status="in-progress").update(
@@ -2741,6 +2785,19 @@ class AbstractUpgradeOperation(
         # the upgrade according to its configuration
         except RecoverableFailure as e:
             self._recoverable_failure_handler(recoverable, e)
+        except SoftTimeLimitExceeded:
+            if self.progress >= UpgradeProgress.REFLASHING:
+                self.log_line(
+                    _(
+                        "Operation timed out before the upgrade could be "
+                        "verified. The firmware may have been flashed, "
+                        "check the device to confirm the outcome."
+                    ),
+                    save=False,
+                )
+                self.status = "failed"
+                self._commit_result()
+            raise
         # failure to reconnect to the device after reflashing or any
         # other unexpected exception will flag the upgrade as failed
         except (Exception, ReconnectionFailed) as e:

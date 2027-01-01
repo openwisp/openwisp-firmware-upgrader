@@ -558,5 +558,9 @@ class OpenWrt(object):
             return
         # if all previous attempts failed
         raise ReconnectionFailed(
-            "Giving up, device not reachable anymore after upgrade"
+            _(
+                "The system has given up because the device did not reconnect after "
+                "the upgrade. The firmware image may have been flashed, but this "
+                "could not be verified. On-site inspection is recommended."
+            )
         )

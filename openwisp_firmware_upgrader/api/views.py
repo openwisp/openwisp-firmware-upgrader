@@ -20,6 +20,7 @@ from openwisp_users.api.mixins import ProtectedAPIMixin as BaseProtectedAPIMixin
 from openwisp_users.api.permissions import DjangoModelPermissions
 from openwisp_utils.api.pagination import OpenWispPagination
 
+from ..permissions import upgrade_permissions
 from ..swapper import load_model
 from .filters import DeviceUpgradeOperationFilter, UpgradeOperationFilter
 from .serializers import (
@@ -140,7 +141,7 @@ class BatchUpgradePermission(DjangoModelPermissions):
     def get_required_permissions(self, method, model_cls):
         """Authorize batch creation while retaining the Build's read permissions."""
         if method == "POST":
-            model_cls = BatchUpgradeOperation
+            return upgrade_permissions(batch=True)
         return super().get_required_permissions(method, model_cls)
 
 
@@ -410,6 +411,14 @@ class DeviceFirmwareDetailView(
         instance = self.get_object()
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
+
+        # PUT-as-create and updates share this path. Require permission to add
+        # an upgrade operation only if saving the firmware will start one.
+        image = serializer.validated_data.get("image")
+        image_id = image.pk if image else None
+        if instance is None or instance.needs_upgrade(image_id):
+            if not request.user.has_perms(upgrade_permissions()):
+                raise PermissionDenied
 
         if instance is None:
             self.perform_create(serializer)
