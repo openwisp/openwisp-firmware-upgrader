@@ -6,8 +6,10 @@ import pytest
 from asgiref.sync import sync_to_async
 from channels.layers import get_channel_layer
 from channels.testing import WebsocketCommunicator
+from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.db import transaction
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -782,11 +784,10 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
             self.assertEqual(response["num_pages"], 1)
             self.assertEqual(response["total_rows"], 3)
 
-        with self.subTest("invalid filter values are ignored"):
-            await communicator.send_json_to(
-                {"type": "request_current_state", "organization": "invalid"}
-            )
-            self.assertTrue(await communicator.receive_nothing())
+        with self.subTest("invalid organization is ignored"):
+            response = await request_state(organization="invalid")
+            self.assertEqual(get_ids(response), operation_ids[:20])
+            self.assertEqual(response["total_rows"], 25)
 
         with self.subTest("malformed values do not break the snapshot"):
             response = await request_state(page=["x"], status=["success"], q={})
@@ -794,6 +795,93 @@ class TestFirmwareUpgradeSockets(TestUpgraderMixin, TransactionTestCase):
             self.assertEqual(response["operations"], [])
 
         await communicator.disconnect()
+
+    async def test_batch_snapshot_uses_admin_customizations(self):
+        device_fw = await sync_to_async(self._create_device_firmware)()
+        batch = await sync_to_async(BatchUpgradeOperation.objects.create)(
+            build=device_fw.image.build, status="in-progress"
+        )
+        for status in ("success", "success", "success", "failed"):
+            await sync_to_async(UpgradeOperation.objects.create)(
+                device=device_fw.device,
+                image=device_fw.image,
+                batch=batch,
+                status=status,
+            )
+        model_admin = admin.site.get_model_admin(BatchUpgradeOperation)
+
+        def get_upgrade_operations(request, obj):
+            self.assertEqual(request.user, self.superuser)
+            return obj.upgradeoperation_set.exclude(status="failed")
+
+        communicator = await self._get_batch_upgrade_progress_communicator(
+            str(batch.pk)
+        )
+        with (
+            patch.object(model_admin, "device_upgrades_per_page", 2),
+            patch.object(model_admin, "get_upgrade_operations", get_upgrade_operations),
+        ):
+            await communicator.send_json_to({"type": "request_current_state"})
+            response = await communicator.receive_json_from()
+        self.assertEqual(len(response["operations"]), 2)
+        self.assertEqual(response["num_pages"], 2)
+        self.assertEqual(response["total_rows"], 3)
+        await communicator.disconnect()
+
+    @override_settings(
+        CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+    )
+    def test_upgrade_operation_events_sent_on_commit(self):
+        device_fw = self._create_device_firmware()
+        batch = BatchUpgradeOperation.objects.create(
+            build=device_fw.image.build, status="in-progress"
+        )
+        operation = UpgradeOperation.objects.create(
+            device=device_fw.device,
+            image=device_fw.image,
+            batch=batch,
+            status="in-progress",
+        )
+        path = "channels.layers.InMemoryChannelLayer.group_send"
+
+        with self.subTest("nothing is sent before the commit"):
+            with patch(path, new_callable=AsyncMock) as group_send:
+                with transaction.atomic():
+                    operation.status = "failed"
+                    operation.save()
+                    group_send.assert_not_called()
+                    # the status of the batch is part of the same transaction
+                    batch.refresh_from_db()
+                    self.assertEqual(batch.status, "failed")
+                # ignore the events of other modules, eg: notifications
+                sent = [
+                    call.args[1]["data"]
+                    for call in group_send.call_args_list
+                    if "upgrade" in call.args[0]
+                ]
+            self.assertEqual(
+                {data["type"] for data in sent},
+                {"operation_update", "operation_progress", "batch_status"},
+            )
+            for data in sent:
+                status = data.get("operation", data)["status"]
+                self.assertEqual(status, "failed")
+
+        with self.subTest("nothing is sent on rollback"):
+            with patch(path, new_callable=AsyncMock) as group_send:
+                with transaction.atomic():
+                    operation.save()
+                    transaction.set_rollback(True)
+                group_send.assert_not_called()
+
+        with self.subTest("a failure to send does not reach the caller"):
+            with (
+                patch(path, side_effect=ConnectionError),
+                patch("openwisp_firmware_upgrader.websockets.logger") as logger,
+            ):
+                with transaction.atomic():
+                    operation.save()
+            logger.exception.assert_called()
 
     async def test_batch_snapshot_is_scoped_to_managed_organizations(self):
         device_fw = await sync_to_async(self._create_device_firmware)()

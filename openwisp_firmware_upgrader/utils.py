@@ -1,5 +1,6 @@
 import logging
 import re
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.core.exceptions import ValidationError
@@ -9,7 +10,6 @@ from django.utils.module_loading import import_string
 from django.utils.translation import gettext_lazy as _
 
 from . import settings as app_settings
-from .constants import BATCH_UPGRADE_OPERATIONS_PER_PAGE
 
 logger = logging.getLogger(__name__)
 
@@ -101,30 +101,27 @@ def escape_notification_message(message):
 
 
 def get_batch_upgrade_operations_page(
-    batch, user, page=1, status="", organization="", search=""
+    queryset, per_page, page=1, status="", organization="", search=""
 ):
     """
-    Returns the page of upgrade operations of ``batch`` that ``user`` can see,
-    used by both the admin change page and the websocket snapshot so that
-    they always show the same rows.
+    Filters and paginates the upgrade operations of a batch, used by both the
+    admin change page and the websocket snapshot so that they always show the
+    same rows.
     """
-    queryset = batch.upgradeoperation_set.select_related(
-        "device", "image__build__category"
-    )
-    if not user.is_superuser:
-        queryset = queryset.filter(
-            device__organization_id__in=user.organizations_managed
-        )
+    queryset = queryset.select_related("device", "image__build__category")
     if search:
         queryset = queryset.filter(device__name__icontains=search)
     if status:
         queryset = queryset.filter(status=status)
+    try:
+        organization = UUID(organization) if organization else None
+    except ValueError:
+        # ignore malformed values
+        organization = None
     if organization:
         queryset = queryset.filter(device__organization_id=organization)
     # id is a random UUID: order by creation so that new operations go last
-    paginator = Paginator(
-        queryset.order_by("created", "id"), BATCH_UPGRADE_OPERATIONS_PER_PAGE
-    )
+    paginator = Paginator(queryset.order_by("created", "id"), per_page)
     try:
         return paginator.page(page or 1)
     except InvalidPage:

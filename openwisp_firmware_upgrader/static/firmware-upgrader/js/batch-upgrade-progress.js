@@ -31,6 +31,7 @@ django.jQuery(function ($) {
 let batchUpgradeOperationsInitialized = false;
 const BATCH_STATE_REFRESH_DELAY = 1000;
 let batchStateRefreshTimeout = null;
+let currentBatchPage = null;
 
 function requestCurrentBatchState(websocket) {
   if (websocket.readyState === WebSocket.OPEN) {
@@ -40,7 +41,8 @@ function requestCurrentBatchState(websocket) {
       const requestMessage = {
         type: "request_current_state",
         batch_id: window.batchUpgradeId,
-        page: params.get("page") || 1,
+        // the page in the URL may not exist anymore
+        page: currentBatchPage || params.get("page") || 1,
         status: params.get("status") || "",
         organization: params.get("organization") || "",
         q: params.get("q") || "",
@@ -120,6 +122,7 @@ function initBatchUpgradeProgressWebSockets($, batchUpgradeProgressWebSocket) {
           reconcileOperationRows($, data.operations);
         }
         if (data.total_rows != null) {
+          currentBatchPage = data.page;
           updatePagination($, data.total_rows, data.page, data.num_pages);
         }
       } else if (data.type === "batch_status") {

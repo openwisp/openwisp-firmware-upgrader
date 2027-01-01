@@ -1217,19 +1217,50 @@ class TestRealTimeProgress(
         except (StaleElementReferenceException, NoSuchElementException):
             return False
 
-    def _prepare_batch(self, batch_operation):
+    def _prepare_batch(self, batch_operation, query=""):
         """Navigate to batch upgrade page and wait for websocket connection"""
         path = reverse(
             f"admin:{self.firmware_app_label}_batchupgradeoperation_change",
             args=[batch_operation.pk],
         )
         self.login(username=self.admin.username, password=self.admin_password)
-        self.open(path)
+        self.open(f"{path}{query}")
         self.wait_for_visibility(By.ID, "result_list")
         self._wait_for_realtime_script(
             "return window.batchUpgradeProgressWebSocket && "
             "window.batchUpgradeProgressWebSocket.readyState === 1;",
         )
+
+    def _add_batch_operation(self, batch_operation, index, status="in-progress"):
+        device = self._create_device(
+            os=self.os,
+            model=self.image2.boards[0],
+            organization=self.org,
+            name=f"paginated-device-{index}",
+            mac_address=f"00:55:00:00:00:{index:02x}",
+        )
+        return UpgradeOperation.objects.create(
+            device=device,
+            image=self.image2,
+            batch=batch_operation,
+            status=status,
+            progress=0,
+        )
+
+    def _wait_for_results_count(self, expected_text):
+        self._wait_for_realtime_update(
+            EC.text_to_be_present_in_element(
+                (By.CSS_SELECTOR, ".results-container .paginator"), expected_text
+            )
+        )
+
+    def _get_operation_ids(self):
+        return [
+            cell.get_attribute("data-operation-id")
+            for cell in self.find_elements(
+                By.CSS_SELECTOR, "#result_list tbody .status-cell"
+            )
+        ]
 
     def test_progress_updates(self):
         """Test real-time progress updates via websocket"""
@@ -2139,30 +2170,13 @@ class TestRealTimeProgress(
         batch_operation = BatchUpgradeOperation.objects.create(
             build=self.build2, status="in-progress"
         )
-
-        def add_operation(index):
-            device = self._create_device(
-                os=self.os,
-                model=self.image2.boards[0],
-                organization=self.org,
-                name=f"paginated-device-{index}",
-                mac_address=f"00:55:00:00:00:{index:02x}",
-            )
-            return UpgradeOperation.objects.create(
-                device=device,
-                image=self.image2,
-                batch=batch_operation,
-                status="in-progress",
-                progress=0,
-            )
-
         for index in range(20):
-            add_operation(index)
+            self._add_batch_operation(batch_operation, index)
         self._prepare_batch(batch_operation)
         self._wait_for_realtime_update(lambda driver: self._check_row_count(20))
         publisher = BatchUpgradeProgressPublisher(batch_operation.pk)
         for index in range(20, 25):
-            operation = add_operation(index)
+            operation = self._add_batch_operation(batch_operation, index)
             publisher.publish_operation_progress(
                 str(operation.pk),
                 "in-progress",
@@ -2175,12 +2189,7 @@ class TestRealTimeProgress(
                 },
             )
         # the count and the page links follow the new operations in real time
-        self._wait_for_realtime_update(
-            EC.text_to_be_present_in_element(
-                (By.CSS_SELECTOR, ".results-container .paginator"),
-                "25 upgrade operations",
-            )
-        )
+        self._wait_for_results_count("25 upgrade operations")
         self.assertEqual(
             self.find_element(By.CSS_SELECTOR, ".pagination .current-page").text,
             "Page 1 of 2",
@@ -2233,4 +2242,48 @@ class TestRealTimeProgress(
             By.CSS_SELECTOR, "#result_list .status-cell .upgrade-status-container"
         )
         self.assertEqual(len(status_containers), 2)
+        self._assert_no_js_errors()
+
+    def test_live_updates_on_filtered_page(self):
+        batch_operation = BatchUpgradeOperation.objects.create(
+            build=self.build2, status="in-progress"
+        )
+        operations = [
+            self._add_batch_operation(batch_operation, index) for index in range(21)
+        ]
+        operation_ids = [str(operation.pk) for operation in operations]
+        self._prepare_batch(batch_operation, "?status=in-progress")
+        self._wait_for_results_count("21 upgrade operations")
+        self.assertEqual(self._get_operation_ids(), operation_ids[:20])
+        # the operation leaves the table and the next one takes its place
+        operations[0].status = "success"
+        operations[0].save()
+        self._wait_for_results_count("20 upgrade operations")
+        self.assertEqual(self._get_operation_ids(), operation_ids[1:])
+        self._assert_no_js_errors()
+
+    def test_live_updates_keep_page_returned_by_server(self):
+        batch_operation = BatchUpgradeOperation.objects.create(
+            build=self.build2, status="in-progress"
+        )
+        operations = [
+            self._add_batch_operation(batch_operation, index, status="success")
+            for index in range(21)
+        ]
+        # keeps the batch in progress, so that no notification is sent
+        self._add_batch_operation(batch_operation, 21)
+        operation_ids = [str(operation.pk) for operation in operations]
+        self._prepare_batch(batch_operation, "?status=success&page=2")
+        self._wait_for_results_count("21 upgrade operations")
+        self.assertEqual(self._get_operation_ids(), operation_ids[20:])
+        # page 2 does not exist anymore, the first page is shown
+        operations[20].status = "failed"
+        operations[20].save()
+        self._wait_for_results_count("20 upgrade operations")
+        self.assertEqual(self._get_operation_ids(), operation_ids[:20])
+        # page 2 exists again, but the table does not jump back to it
+        operations[20].status = "success"
+        operations[20].save()
+        self._wait_for_results_count("21 upgrade operations")
+        self.assertEqual(self._get_operation_ids(), operation_ids[:20])
         self._assert_no_js_errors()

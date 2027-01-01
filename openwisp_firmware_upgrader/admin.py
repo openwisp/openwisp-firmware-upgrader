@@ -733,6 +733,14 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     change_form_template = (
         "admin/firmware_upgrader/batch_upgrade_operation_change_form.html"
     )
+    device_upgrades_per_page = 20
+
+    def get_upgrade_operations(self, request, obj):
+        # also called by the websocket consumer, where request only has the user
+        qs = obj.upgradeoperation_set.select_related("device", "image")
+        if request.user.is_superuser:
+            return qs
+        return qs.filter(device__organization_id__in=request.user.organizations_managed)
 
     def changelist_view(self, request, extra_context=None):
         extra_context = extra_context or {}
@@ -924,8 +932,8 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
                 request, obj, current_status, current_org
             )
             page_obj = get_batch_upgrade_operations_page(
-                obj,
-                request.user,
+                self.get_upgrade_operations(request, obj),
+                self.device_upgrades_per_page,
                 page=request.GET.get("page", 1),
                 status=current_status,
                 organization=current_org,

@@ -5,9 +5,11 @@ import logging
 from asgiref.sync import async_to_sync, sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from channels.layers import get_channel_layer
+from django.contrib import admin
 from django.contrib.auth import get_permission_codename
-from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
+from django.http import HttpRequest
 from django.utils import timezone
 from swapper import load_model
 
@@ -44,6 +46,22 @@ def _run_coroutine_safely(coro):
             async_to_sync(wrapper)()
         else:
             async_to_sync(coro)()
+
+
+def _publish_on_commit(publish, *args):
+    """
+    Calls ``publish`` once the current transaction is committed, so that clients
+    which react to the event by requesting the current state get the new data.
+    """
+
+    def send():
+        # this runs in the code which commits, it must not break it
+        try:
+            publish(*args)
+        except Exception:
+            logger.exception("Failed to publish upgrade progress to WebSocket channels")
+
+    transaction.on_commit(send)
 
 
 class AuthenticatedWebSocketConsumer(AsyncJsonWebsocketConsumer):
@@ -234,6 +252,25 @@ class BatchUpgradeProgressConsumer(AuthenticatedWebSocketConsumer):
         BatchUpgradeOperation = load_model("firmware_upgrader", "BatchUpgradeOperation")
         return BatchUpgradeOperation.objects.filter(pk=self.batch_id).first()
 
+    @sync_to_async
+    def _get_operations_page(self, batch_operation, content):
+        """
+        Returns only the page the client is showing, with the same rows, filters
+        and order as the admin change page, including its customizations.
+        """
+        model_admin = admin.site.get_model_admin(type(batch_operation))
+        request = HttpRequest()
+        request.user = self.scope["user"]
+        page_obj = get_batch_upgrade_operations_page(
+            model_admin.get_upgrade_operations(request, batch_operation),
+            model_admin.device_upgrades_per_page,
+            page=content.get("page", 1),
+            status=str(content.get("status") or ""),
+            organization=str(content.get("organization") or ""),
+            search=str(content.get("q") or ""),
+        )
+        return page_obj, list(page_obj.object_list)
+
     async def _handle_current_state_request(self, content):
         """Handle request for current state of batch upgrade operations"""
         # We import serializers here instead globally to prevent NotReady errors.
@@ -243,21 +280,9 @@ class BatchUpgradeProgressConsumer(AuthenticatedWebSocketConsumer):
             # Get the batch operation and its upgrade operations
             batch_operation = await self._get_batch_upgrade_operation()
             if batch_operation:
-                # only the page the client is showing is sent, filtered and
-                # ordered like the admin change page renders it
-                try:
-                    page_obj = await sync_to_async(get_batch_upgrade_operations_page)(
-                        batch_operation,
-                        self.scope["user"],
-                        page=content.get("page", 1),
-                        status=str(content.get("status") or ""),
-                        organization=str(content.get("organization") or ""),
-                        search=str(content.get("q") or ""),
-                    )
-                    operations_list = await sync_to_async(list)(page_obj.object_list)
-                except (ValidationError, ValueError):
-                    # invalid filter values sent by the client
-                    return
+                page_obj, operations_list = await self._get_operations_page(
+                    batch_operation, content
+                )
 
                 def _serialize():
                     data = UpgradeOperationSerializer(operations_list, many=True).data
@@ -440,40 +465,34 @@ class UpgradeProgressPublisher:
         # Import serializer here to avoid circular imports and NotReady errors
         from .api.serializers import UpgradeOperationSerializer
 
-        try:
-            device_publisher = cls(instance.device.pk, instance.pk)
-            device_publisher_data = UpgradeOperationSerializer(instance).data
-            # DRF serializers does not convert ForeignKey fields to string,
-            for field in ["device", "image"]:
-                device_publisher_data[field] = str(device_publisher_data[field])
-            device_publisher.publish_operation_update(device_publisher_data)
-            # Publish to batch upgrade channel if this operation belongs to a batch
-            if hasattr(instance, "batch") and instance.batch:
-                batch_publisher = BatchUpgradeProgressPublisher(instance.batch.pk)
-                # Prepare device information
-                device_info = {
-                    "device_id": instance.device.pk,
-                    "device_name": instance.device.name,
-                    "image_name": str(instance.image) if instance.image else None,
-                }
-                batch_publisher.publish_operation_progress(
-                    str(instance.pk),
-                    instance.status,
-                    getattr(instance, "progress", 0),
-                    instance.modified,
-                    device_info,
-                    instance.retry_count,
-                    instance.next_retry_at,
-                )
-                batch_publisher.update_batch_status(instance.batch)
-        except (ConnectionError, TimeoutError):
-            logger.exception(
-                f"Failed to connect to channel layer for upgrade operation {instance.pk}"
+        device_publisher = cls(instance.device.pk, instance.pk)
+        device_publisher_data = UpgradeOperationSerializer(instance).data
+        # DRF serializers does not convert ForeignKey fields to string,
+        for field in ["device", "image"]:
+            device_publisher_data[field] = str(device_publisher_data[field])
+        _publish_on_commit(
+            device_publisher.publish_operation_update, device_publisher_data
+        )
+        # Publish to batch upgrade channel if this operation belongs to a batch
+        if hasattr(instance, "batch") and instance.batch:
+            batch_publisher = BatchUpgradeProgressPublisher(instance.batch.pk)
+            # Prepare device information
+            device_info = {
+                "device_id": instance.device.pk,
+                "device_name": instance.device.name,
+                "image_name": str(instance.image) if instance.image else None,
+            }
+            _publish_on_commit(
+                batch_publisher.publish_operation_progress,
+                str(instance.pk),
+                instance.status,
+                getattr(instance, "progress", 0),
+                instance.modified,
+                device_info,
+                instance.retry_count,
+                instance.next_retry_at,
             )
-        except RuntimeError:
-            logger.exception(
-                f"Runtime error in WebSocket publishing for upgrade operation {instance.pk}"
-            )
+            batch_publisher.update_batch_status(instance.batch)
 
 
 class BatchUpgradeProgressPublisher:
@@ -540,10 +559,11 @@ class BatchUpgradeProgressPublisher:
         )
 
     def update_batch_status(self, batch_instance):
-        """Update and publish batch status based on current operations"""
+        """Update batch status based on current operations and publish it on commit"""
         batch_instance.refresh_from_db()
         batch_status, stats = batch_instance.calculate_and_update_status()
-        self.publish_batch_status(
+        _publish_on_commit(
+            self.publish_batch_status,
             batch_status,
             stats["completed"],
             stats["total_operations"],
@@ -558,14 +578,5 @@ class BatchUpgradeProgressPublisher:
         # Only publish updates for existing operations
         if created:
             return
-        try:
-            batch_publisher = cls(instance.pk)
-            batch_publisher.update_batch_status(instance)
-        except (ConnectionError, TimeoutError):
-            logger.exception(
-                f"Failed to connect to channel layer for batch upgrade operation {instance.pk}"
-            )
-        except RuntimeError:
-            logger.exception(
-                f"Runtime error in WebSocket publishing for batch upgrade operation {instance.pk}"
-            )
+        batch_publisher = cls(instance.pk)
+        batch_publisher.update_batch_status(instance)

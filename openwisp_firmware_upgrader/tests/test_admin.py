@@ -2547,6 +2547,29 @@ class TestAdminTransaction(BaseTestAdmin, TransactionTestCase):
                 self.assertNotContains(response, device1.name)
                 self.assertContains(response, device2.name)
 
+            with self.subTest("Test invalid organization filter is ignored"):
+                response = self.client.get(url + "?organization=not-a-uuid")
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, device1.name)
+                self.assertContains(response, device2.name)
+
+            with self.subTest("Test page size and queryset can be customized"):
+                model_admin = admin.site.get_model_admin(BatchUpgradeOperation)
+                with (
+                    mock.patch.object(model_admin, "device_upgrades_per_page", 1),
+                    mock.patch.object(
+                        model_admin,
+                        "get_upgrade_operations",
+                        lambda request, obj: obj.upgradeoperation_set.filter(
+                            device=device2
+                        ),
+                    ),
+                ):
+                    response = self.client.get(url)
+                self.assertNotContains(response, device1.name)
+                self.assertContains(response, device2.name)
+                self.assertEqual(response.context["paginator"].per_page, 1)
+
     @mock.patch(_mock_upgrade, return_value=True)
     def test_batch_upgrade_operation_combined_filters(self, *args):
         """Test combining status and organization filters"""
