@@ -160,7 +160,8 @@
   background-color: var(--ow-color-danger);
 }
 
-.upgrade-status-container .upgrade-progress-fill.aborted {
+.upgrade-status-container .upgrade-progress-fill.aborted,
+.upgrade-status-container .upgrade-progress-fill.unavailable {
   background-color: var(--ow-color-fg-darker);
 }
 
@@ -253,7 +254,8 @@
   background-color: var(--ow-color-fg-darker);
 }
 
-.batch-main-progress .upgrade-progress-fill.partial-success {
+.batch-main-progress .upgrade-progress-fill.partial-success,
+.batch-main-progress .upgrade-progress-fill.waiting {
   background-color: var(--ow-color-warning);
 }
 

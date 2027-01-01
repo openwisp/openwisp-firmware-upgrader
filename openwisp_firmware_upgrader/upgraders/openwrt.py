@@ -11,6 +11,7 @@ from django.utils.translation import gettext_lazy as _
 from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
 
 from ..exceptions import (
+    ConnectionFailed,
     FirmwareUpgradeOptionsException,
     ReconnectionFailed,
     RecoverableFailure,
@@ -225,7 +226,7 @@ class OpenWrt(object):
     def _test_connection(self):
         result = self.connect()
         if not result:
-            raise RecoverableFailure("Connection failed")
+            raise ConnectionFailed("Connection failed")
         self.log(_("Connection successful, starting upgrade..."), save=False)
         self.upgrade_operation.update_progress(UpgradeProgress.CONNECTION_SUCCESS)
 

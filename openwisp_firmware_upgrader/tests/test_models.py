@@ -17,6 +17,7 @@ from openwisp_utils.tests import capture_any_output
 
 from .. import settings as app_settings
 from ..exceptions import (
+    ConnectionFailed,
     ReconnectionFailed,
     RecoverableFailure,
     UpgradeAborted,
@@ -1035,6 +1036,13 @@ class TestModels(TestUpgraderMixin, TestCase):
             ],
         )
 
+    def test_conflict_with_waiting_batch(self):
+        build = self._create_device_firmware().image.build
+        existing = BatchUpgradeOperation.objects.create(build=build, status="waiting")
+        with self.assertRaises(ValidationError) as ctx:
+            BatchUpgradeOperation(build=build).full_clean()
+        self.assertIn(str(existing.pk), ctx.exception.messages[0])
+
     def test_conflict_message_reports_scheduled_time(self):
         build = self._create_device_firmware().image.build
         future = timezone.now() + timedelta(hours=2)
@@ -1439,6 +1447,22 @@ class TestModels(TestUpgraderMixin, TestCase):
                 self.assertEqual(op.retry_count, 0)
                 self.assertIsNone(op.next_retry_at)
 
+    def test_exhausted_failure_status(self):
+        op = self._create_upgrade_operation(is_persistent=False)
+        cases = (
+            (ConnectionFailed, "unavailable", "Could not connect to the device"),
+            (RecoverableFailure, "failed", "Upgrade failed"),
+        )
+        for error_type, status, message in cases:
+            with self.subTest(error=error_type.__name__):
+                op.status = "in-progress"
+                op.log = ""
+                op._recoverable_failure_handler(
+                    recoverable=False, error=error_type("simulated")
+                )
+                self.assertEqual(op.status, status)
+                self.assertIn(message, op.log)
+
     def _create_batch_with_pending_operation(self):
         device_fw = self._create_device_firmware()
         batch = self._create_batch_upgrade_operation(
@@ -1457,11 +1481,65 @@ class TestModels(TestUpgraderMixin, TestCase):
         self.assertEqual(str(batch.progress_report), "1 complete, 1 pending")
         self.assertEqual(batch.pending_count, 1)
         new_status, stats = batch.calculate_and_update_status()
-        self.assertEqual(new_status, "in-progress")
+        self.assertEqual(new_status, "waiting")
         self.assertEqual(stats["in_progress"], 0)
         self.assertEqual(stats["pending"], 1)
         self.assertEqual(stats["successful"], 1)
         self.assertEqual(stats["completed"], 1)
+
+    def test_batch_status_from_operations(self):
+        device_fw = self._create_device_firmware()
+        cases = (
+            (("in-progress", "pending"), "in-progress"),
+            (("pending", "success"), "waiting"),
+            (("pending", "failed"), "waiting"),
+            (("success", "unavailable"), "failed"),
+            (("unavailable", "unavailable"), "failed"),
+            (("success", "failed", "cancelled"), "failed"),
+            (("success", "cancelled"), "cancelled"),
+            (("success", "success"), "success"),
+        )
+        for statuses, expected in cases:
+            with self.subTest(statuses=statuses):
+                batch = BatchUpgradeOperation.objects.create(
+                    build=device_fw.image.build, status="in-progress"
+                )
+                UpgradeOperation.objects.bulk_create(
+                    UpgradeOperation(
+                        device=device_fw.device,
+                        image=device_fw.image,
+                        batch=batch,
+                        status=status,
+                    )
+                    for status in statuses
+                )
+                status, _ = batch.calculate_and_update_status()
+                self.assertEqual(status, expected)
+                batch.refresh_from_db()
+                self.assertEqual(batch.status, expected)
+
+    def test_resume_batch(self):
+        _, batch, pending_op = self._create_batch_with_pending_operation()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "waiting")
+        UpgradeOperation.objects.filter(pk=pending_op.pk).update(status="in-progress")
+        batch.resume()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "in-progress")
+        BatchUpgradeOperation.objects.filter(pk=batch.pk).update(status="success")
+        batch.refresh_from_db()
+        batch.resume()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "success")
+
+    def test_cancel_waiting_batch(self):
+        _, batch, pending_op = self._create_batch_with_pending_operation()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "waiting")
+        self.assertEqual(batch.cancel(), 1)
+        pending_op.refresh_from_db()
+        self.assertEqual(pending_op.status, "cancelled")
+        self.assertEqual(batch.status, "cancelled")
 
     def test_cancel_pending(self):
         _, _, pending_op = self._create_batch_with_pending_operation()
@@ -1555,7 +1633,7 @@ class TestModels(TestUpgraderMixin, TestCase):
         batch = BatchUpgradeOperation.objects.create(
             build=device_fw.image.build, status="in-progress"
         )
-        for status in ("in-progress", "pending", "success", "failed"):
+        for status in ("in-progress", "pending", "success", "failed", "unavailable"):
             UpgradeOperation.objects.create(
                 device=device_fw.device,
                 image=device_fw.image,
@@ -1565,14 +1643,15 @@ class TestModels(TestUpgraderMixin, TestCase):
         self.assertEqual(
             batch.get_status_stats(),
             {
-                "total_operations": 4,
+                "total_operations": 5,
                 "in_progress": 1,
                 "pending": 1,
-                "completed": 2,
+                "completed": 3,
                 "successful": 1,
                 "failed": 1,
                 "cancelled": 0,
                 "aborted": 0,
+                "unavailable": 1,
             },
         )
 
@@ -1709,10 +1788,10 @@ class TestModelsTransaction(TestUpgraderMixin, TransactionTestCase):
         batch = BatchUpgradeOperation.objects.first()
         # Default is_persistent=True propagates to children, so a failed
         # connection sends each child to "pending" via the failure handler
-        # instead of "failed"; the batch stays at in-progress until the
-        # periodic retry pipeline either upgrades or cancels them.
+        # instead of "unavailable"; the batch waits until the periodic retry
+        # pipeline either upgrades or cancels them.
         self.assertEqual(BatchUpgradeOperation.objects.count(), 1)
-        self.assertEqual(batch.status, "in-progress")
+        self.assertEqual(batch.status, "waiting")
         for op in batch.upgradeoperation_set.all():
             self.assertEqual(op.status, "pending")
             self.assertGreater(op.retry_count, 0)

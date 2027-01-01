@@ -33,8 +33,8 @@ file upload, and firmware flashing.
 progress, but only before the firmware flashing phase begins (typically
 when progress is below 65%).
 
-Pending
-~~~~~~~
+Waiting for Retry
+~~~~~~~~~~~~~~~~~
 
 **Status**: ``pending``
 
@@ -85,11 +85,12 @@ Failed
 
 **Status**: ``failed``
 
-**Description**: The upgrade operation completed, but the system could not
-reach the device again after the upgrade.
+**Description**: OpenWISP connected to the device, but the upgrade could
+not be completed.
 
 **Common causes:**
 
+- The firmware image upload kept failing
 - Hardware failures
 - Unexpected system errors
 - The network became unreachable after flashing the new firmware
@@ -98,6 +99,29 @@ reach the device again after the upgrade.
 
 - Check network connectivity
 - Physical inspection and/or serial console debugging
+
+Unavailable
+~~~~~~~~~~~
+
+**Status**: ``unavailable``
+
+**Description**: OpenWISP could not connect to the device, so the upgrade
+never started. No changes were made to the device.
+
+**Common causes:**
+
+- The device was offline or unreachable during every connection attempt
+- The device rejected the configured SSH credentials
+
+Only non-persistent upgrades end as ``unavailable``. A persistent upgrade
+waits for retry instead (see :doc:`persistent-mass-upgrades`).
+
+**Recommended Actions**:
+
+- Check that the device is online and reachable from OpenWISP
+- Check the device credentials and connection settings
+- Start a new upgrade, or use a persistent mass upgrade so OpenWISP keeps
+  retrying until the device comes back online
 
 Aborted
 ~~~~~~~
@@ -184,6 +208,8 @@ An upgrade may also end prematurely or unsuccessfully:
   making any changes to the device;
 - ``cancelled``: the user manually stops the upgrade while it is still
   safe to do so, firmware flash is prevented;
+- ``unavailable``: OpenWISP cannot connect to the device, so the upgrade
+  never starts;
 - ``failed``: the firmware flashing process completes, but the device does
   not become reachable afterward, it usually indicates a post-flash
   failure.
@@ -192,7 +218,7 @@ Persistent Retry Flow
 ~~~~~~~~~~~~~~~~~~~~~
 
 For a persistent mass upgrade, an unreachable device does not end as
-``failed``: the operation alternates between ``in-progress`` and
+``unavailable``: the operation alternates between ``in-progress`` and
 ``pending`` until it succeeds or is cancelled. The full retry loop,
 backoff schedule and monitoring integration are described in
 :doc:`persistent-mass-upgrades`.
@@ -204,6 +230,7 @@ The following statuses are terminal and will not transition further:
 
 - ``success``
 - ``failed``
+- ``unavailable``
 - ``aborted``
 - ``cancelled``
 
@@ -223,6 +250,28 @@ about what occurred during the upgrade process.
 
 **Batch Operations**: When performing mass upgrades, you can monitor the
 status of individual device upgrades within the batch operation.
+
+Mass Upgrade Status Reference
+-----------------------------
+
+A mass upgrade takes its status from the upgrade operations of its
+devices:
+
+- ``idle``: the mass upgrade has been created but has not started yet;
+- ``scheduled``: the mass upgrade will start at its scheduled time (see
+  :doc:`scheduled-mass-upgrades`);
+- ``in-progress`` (*in progress*): at least one device is being upgraded;
+- ``waiting`` (*waiting for devices*): no device is being upgraded right
+  now, but some devices are waiting for retry. The mass upgrade returns to
+  ``in-progress`` when one of them is retried;
+- ``success`` (*completed successfully*): every device was upgraded;
+- ``failed`` (*completed with some failures*): at least one device ended
+  as ``failed``, ``unavailable`` or ``aborted``;
+- ``cancelled`` (*completed with some cancellations*): no device failed,
+  but at least one upgrade was cancelled.
+
+For example, a mass upgrade of 100 devices in which 90 succeed, 5 fail and
+5 are unavailable ends as *completed with some failures*.
 
 .. _deleting_upgrade_operations:
 
@@ -247,7 +296,7 @@ available, wait until the operation completes and reaches one of the
 terminal states before deleting it.
 
 The same rule applies to mass upgrades: a batch upgrade operation cannot
-be deleted while it is still ``in-progress``. Once the batch reaches a
-terminal state such as ``success``, ``failed``, or ``cancelled``, it can
-be deleted from the admin interface if the user has the required delete
-permission.
+be deleted while it is still ``in-progress`` or ``waiting``. Once the
+batch reaches a terminal state such as ``success``, ``failed``, or
+``cancelled``, it can be deleted from the admin interface if the user has
+the required delete permission.

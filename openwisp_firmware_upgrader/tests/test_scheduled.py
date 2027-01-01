@@ -63,7 +63,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(op.retry_count, 1)
         self.assertGreater(op.next_retry_at, due)
         batch.refresh_from_db()
-        self.assertEqual(batch.status, "in-progress")
+        self.assertEqual(batch.status, "waiting")
         env["device_fw2"].refresh_from_db()
         self.assertEqual(env["device_fw2"].installed, False)
         first_retry = op.next_retry_at
@@ -76,7 +76,7 @@ class TestScheduledExecution(TestUpgraderMixin, TransactionTestCase):
         self.assertEqual(op.retry_count, 2)
         self.assertGreater(op.next_retry_at, first_retry)
         batch.refresh_from_db()
-        self.assertEqual(batch.status, "in-progress")
+        self.assertEqual(batch.status, "waiting")
         with time_travel(op.next_retry_at + timedelta(seconds=1)), mock.patch(
             self._mock_connect, return_value=True
         ):
