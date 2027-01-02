@@ -395,14 +395,19 @@ class OpenWrtMetadataExtractor(BaseMetadataExtractor):
             return self._dtb_from_fit(fit_candidate, budget=budget)
         return None
 
-    def _prop_str(self, value):
-        if value is None:
+    def _prop_str(self, prop):
+        if isinstance(prop, fdt.PropStrings):
+            return prop.value
+        if isinstance(prop, fdt.PropWords):
+            data = struct.pack(f">{len(prop.data)}I", *prop.data)
+        elif isinstance(prop, fdt.PropBytes):
+            data = prop.data
+        else:
             return None
-        if isinstance(value, str):
-            return value.rstrip("\x00")
-        if isinstance(value, (list, tuple)) and value:
-            return str(value[0]).rstrip("\x00")
-        return str(value)
+        try:
+            return data.split(b"\x00", 1)[0].decode("utf-8") or None
+        except UnicodeDecodeError as e:
+            raise ExtractionError("DTB model is not valid UTF-8") from e
 
     def _prop_strlist(self, value):
         if value is None:
@@ -422,11 +427,11 @@ class OpenWrtMetadataExtractor(BaseMetadataExtractor):
             raise ExtractionError(f"Failed to parse DTB: {e}") from e
         root = dt.get_node("/")
         model, compatible = None, []
-        # model uses prop.value (single string), compatible uses prop.data
+        # model uses _prop_str(prop) (single string), compatible uses prop.data
         # (full list), don't swap these
         for prop in root.props:
             if prop.name == "model":
-                model = self._prop_str(prop.value)
+                model = self._prop_str(prop)
             elif prop.name == "compatible":
                 compatible = self._prop_strlist(prop.data)
         return {

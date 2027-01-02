@@ -647,6 +647,34 @@ class TestExtractOverride(TestCase):
         self.assertEqual(result["source"], "fwtool")
         self.assertTrue(result["model_confirmed"])
 
+    @mock.patch.object(OpenWrtMetadataExtractor, "_read_kernel_bytes")
+    @mock.patch.object(OpenWrtMetadataExtractor, "extract_from_image")
+    def test_dtb_model_utf8_enrichment(self, mock_image, mock_kernel):
+        extractor = self._make_extractor()
+        fwtool = {
+            "model": "test_router",
+            "compatible": ["test,router-v1"],
+            "target": "ath79/generic",
+            "version": "23.05.5",
+            "compat_version": "1.0",
+            "source": "fwtool",
+        }
+        cases = (
+            ("Röuter ✓ v1".encode("utf-8"), "Röuter ✓ v1", True),
+            ("Röuter ✓ v1x".encode("utf-8"), "Röuter ✓ v1x", True),
+            (b"\xff", fwtool["model"], False),
+        )
+        for data, model, confirmed in cases:
+            with self.subTest(model=model):
+                mock_image.return_value = fwtool.copy()
+                mock_kernel.return_value = TestTryExtractDtbFromKernel._make_dtb(
+                    model=data + b"\x00"
+                )
+                self.assertEqual(
+                    extractor.extract(),
+                    {**fwtool, "model": model, "model_confirmed": confirmed},
+                )
+
     @mock.patch.object(
         OpenWrtMetadataExtractor,
         "extract_from_image",
