@@ -30,6 +30,7 @@ from openwisp_firmware_upgrader.admin import (
     DeviceFirmwareInline,
     DeviceUpgradeOperationInline,
     FirmwareImageAdmin,
+    FirmwareImageAdminForm,
     FirmwareImageInline,
     UpgradeOperationAdmin,
     admin,
@@ -1943,6 +1944,30 @@ class TestAdmin(BaseTestAdmin, TestCase):
             image.refresh_from_db()
             self.assertEqual(image.build_id, original_build_id)
 
+    def test_firmware_image_search(self):
+        self._login()
+        other = self._create_firmware_image()
+        upload = self._get_simpleuploadedfile()
+        upload.name = "search-upload.bin"
+        image = self._create_firmware_image(
+            build=other.build,
+            board=other.board,
+            file=upload,
+            type="search-profile-sysupgrade.bin",
+        )
+        url = reverse(f"admin:{self.app_label}_firmwareimage_changelist")
+        image_url = reverse(
+            f"admin:{self.app_label}_firmwareimage_change", args=[image.pk]
+        )
+        other_url = reverse(
+            f"admin:{self.app_label}_firmwareimage_change", args=[other.pk]
+        )
+        for term in ("search-upload", "search-profile"):
+            with self.subTest(term=term):
+                response = self.client.get(url, {"q": term})
+                self.assertContains(response, image_url)
+                self.assertNotContains(response, other_url)
+
     def test_firmware_image_admin_multitenancy(self):
         org1 = self._get_org()
         org2 = self._create_org(name="Org 2", slug="org2")
@@ -2809,6 +2834,34 @@ class TestAdmin(BaseTestAdmin, TestCase):
             self.assertEqual(fw.build.status, Build.BUILD_STATUS_SUCCESS)
             mock_notify.assert_called_once()
             self.assertEqual(mock_notify.call_args.kwargs["level"], "info")
+
+    def test_firmware_image_rejects_stale_confirmation(self):
+        self._login()
+        fw = self._create_firmware_image(
+            extraction_status=FirmwareImage.STATUS_FAILED,
+        )
+        url = reverse(f"admin:{self.app_label}_firmwareimage_change", args=[fw.pk])
+        original_clean = FirmwareImageAdminForm.clean
+
+        def finish_extraction_before_clean(form):
+            FirmwareImage.objects.filter(pk=fw.pk).update(
+                board="Worker board",
+                extraction_status=FirmwareImage.STATUS_SUCCESS,
+            )
+            return original_clean(form)
+
+        with mock.patch.object(
+            FirmwareImageAdminForm, "clean", finish_extraction_before_clean
+        ):
+            response = self.client.post(url, {"board": "Manual board", "_save": "Save"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            "The firmware image changed. Reload the form and try again.",
+            response.context["adminform"].form.non_field_errors(),
+        )
+        fw.refresh_from_db()
+        self.assertEqual(fw.board, "Worker board")
+        self.assertEqual(fw.extraction_status, FirmwareImage.STATUS_SUCCESS)
 
     @mock.patch("openwisp_firmware_upgrader.base.models.extract_firmware_metadata")
     def test_firmware_image_save_model_failed_to_manually_confirmed(self, mock_task):

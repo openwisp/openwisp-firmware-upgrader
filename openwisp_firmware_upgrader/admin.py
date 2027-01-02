@@ -12,7 +12,7 @@ from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import InvalidPage, Paginator
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import transaction
+from django.db import router, transaction
 from django.forms.formsets import DELETION_FIELD_NAME
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -248,8 +248,33 @@ class FirmwareImageInline(admin.StackedInline):
         return True
 
 
+class FirmwareImageAdminForm(forms.ModelForm):
+    def clean(self):
+        cleaned_data = super().clean()
+        image = self.instance
+        if image._state.adding:
+            return cleaned_data
+        model = self._meta.model
+        using = router.db_for_write(model)
+        stale_message = _("The firmware image changed. Reload the form and try again.")
+        try:
+            Build.objects.using(using).select_for_update().get(pk=image.build_id)
+            current = model.objects.using(using).select_for_update().get(pk=image.pk)
+        except (Build.DoesNotExist, model.DoesNotExist):
+            raise ValidationError(stale_message)
+        if (
+            current.extraction_status != image.extraction_status
+            or current.extraction_claimed_at != image.extraction_claimed_at
+            or current.file.name != image.file.name
+        ):
+            raise ValidationError(stale_message)
+        self.instance = current
+        return cleaned_data
+
+
 @admin.register(FirmwareImage)
 class FirmwareImageAdmin(BaseAdmin):
+    form = FirmwareImageAdminForm
     change_form_template = "admin/firmware_upgrader/firmwareimage_change_form.html"
     list_display = [
         "__str__",
@@ -264,7 +289,7 @@ class FirmwareImageAdmin(BaseAdmin):
         "extraction_status",
         BuildCategoryFilter,
     ]
-    search_fields = ["board", "target"]
+    search_fields = ["board", "target", "file", "type"]
     ordering = ["-created"]
     multitenant_parent = "build__category"
     actions = ["re_extract_metadata"]
