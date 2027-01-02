@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -40,9 +41,77 @@ class CategoryRelationSerializer(BaseSerializer):
 
 
 class FirmwareImageSerializer(BaseSerializer):
+    CONFIRMABLE_STATUSES = (
+        FirmwareImage.STATUS_FAILED,
+        FirmwareImage.STATUS_INVALID,
+        FirmwareImage.STATUS_INCOMPLETE,
+    )
+    METADATA_FIELDS = ("board", "compatible", "target", "fw_version")
+
     def validate(self, data):
         data["build"] = self.context["view"].get_parent_queryset().get()
         return super().validate(data)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        status = getattr(self.instance, "extraction_status", None)
+        if status not in self.CONFIRMABLE_STATUSES:
+            for field in self.METADATA_FIELDS:
+                fields[field].read_only = True
+        elif (
+            status == FirmwareImage.STATUS_INCOMPLETE
+            and getattr(self.instance, "source", None) == "dtb"
+        ):
+            for field in ("board", "compatible"):
+                fields[field].read_only = True
+        if self.instance is not None:
+            fields["type"].read_only = True
+        return fields
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        validated_data.pop("build", None)
+        update_fields = set(validated_data)
+        should_confirm = (
+            instance.extraction_status in self.CONFIRMABLE_STATUSES
+            and update_fields.intersection(self.METADATA_FIELDS)
+        )
+        if should_confirm:
+            # Match the lock order used by file replacement
+            Build.objects.select_for_update().get(pk=instance.build_id)
+            current = self.Meta.model.objects.select_for_update().get(pk=instance.pk)
+            if (
+                current.extraction_status != instance.extraction_status
+                or current.extraction_claimed_at != instance.extraction_claimed_at
+                or current.file.name != instance.file.name
+            ):
+                raise serializers.ValidationError(
+                    _(
+                        "The firmware image changed. Reload it before confirming metadata."
+                    )
+                )
+            instance = current
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        if should_confirm:
+            confirm_source = (
+                "manual"
+                if instance.extraction_status
+                in (FirmwareImage.STATUS_FAILED, FirmwareImage.STATUS_INVALID)
+                else None
+            )
+            try:
+                instance.confirm_metadata(
+                    source=confirm_source, update_fields=update_fields
+                )
+            except ValidationError as e:
+                raise serializers.ValidationError(
+                    detail=serializers.as_serializer_error(e)
+                )
+        elif update_fields:
+            instance.save(update_fields=update_fields | {"modified"})
+        instance.refresh_from_db()
+        return instance
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
@@ -64,7 +133,15 @@ class FirmwareImageSerializer(BaseSerializer):
     class Meta(BaseMeta):
         model = FirmwareImage
         fields = "__all__"
-        read_only_fields = BaseMeta.read_only_fields + ["build"]
+        read_only_fields = BaseMeta.read_only_fields + [
+            "build",
+            "extraction_status",
+            "extraction_claimed_at",
+            "failure_reason",
+            "extraction_log",
+            "compat_version",
+            "source",
+        ]
 
 
 class BuildSerializer(BaseSerializer):
@@ -73,6 +150,7 @@ class BuildSerializer(BaseSerializer):
     class Meta(BaseMeta):
         model = Build
         fields = "__all__"
+        read_only_fields = BaseMeta.read_only_fields + ["status"]
 
 
 class TimezoneAwareDateTimeField(serializers.DateTimeField):
